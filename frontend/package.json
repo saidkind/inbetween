@@ -1,10 +1,11 @@
 {
   "name": "inbetween",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test",
     "build": "vite build && vite build --mode login"
   },
   "dependencies": {

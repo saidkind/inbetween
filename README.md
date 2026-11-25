@@ -57,8 +57,24 @@ SRT、VTT 和 SAMI 使用浏览器字幕轨。ASS / SSA 通过独立图层绘制
 
 ## 开发与配置
 
+| 要修改的功能 | 代码位置 |
+| --- | --- |
+| 服务启动、命令行参数 | `main.go` |
+| 登录、会话撤销、账号权限 | `internal/auth/`，SQLite 连接在 `internal/database/` |
+| 影片与房间接口、播放同步 | `internal/server/`，从 `routes.go` 查看路由和鉴权入口 |
+| 实时语音的双人席位、静音和音频转发 | `internal/voice/` |
+| 视频转码、字幕解析 | `internal/media/`，前后端共用的文件格式表在 `shared/formats/media-formats.json` |
+| 页面导航、登录和账号管理 | `frontend/src/App.vue`、`frontend/login/`、`frontend/src/account/` |
+| 片库、搜索、上传与选片 | `frontend/src/library/` |
+| 大厅、建房与同步播放 | `frontend/src/rooms/`，播放器和房间事件的同步逻辑在 `useRoomPlayback.js` |
+| 字幕显示、语音和设备选择 | `frontend/src/subtitles/`、`frontend/src/voice/` |
+
+从项目根目录运行测试和构建。
+
 ```sh
 go test ./...
+npm --prefix frontend test
+npm --prefix frontend run build
 go run . -addr :8787 -data ./data -web ./frontend/dist
 ```
 

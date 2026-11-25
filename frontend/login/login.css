@@ -1,4 +1,4 @@
-@import '../src/print.css';
+@import '../src/styles/print.css';
 
 :root {
   --paper: var(--stock);

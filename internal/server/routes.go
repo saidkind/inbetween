@@ -1,0 +1,60 @@
+package server
+
+import (
+	"database/sql"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+
+	"inbetween/internal/auth"
+	"inbetween/internal/httpx"
+)
+
+func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.Handler, error) {
+	l := library{dir: dataDir}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/movies", l.list)
+	mux.HandleFunc("POST /api/movies", l.upload)
+	mux.HandleFunc("GET /api/movies/{id}/{kind}", l.media)
+	rooms, err := openScreenings(db, l)
+	if err != nil {
+		return nil, err
+	}
+	mux.HandleFunc("DELETE /api/rooms/{id}", auth.RequireAdmin(rooms.deleteRoom))
+	mux.HandleFunc("DELETE /api/movies/{id}", auth.RequireAdmin(rooms.deleteMovie))
+	mux.HandleFunc("GET /api/rooms", rooms.listRooms)
+	mux.HandleFunc("POST /api/rooms", rooms.createRoom)
+	mux.HandleFunc("GET /api/rooms/{id}", rooms.detail)
+	mux.HandleFunc("PUT /api/rooms/{id}/movie", rooms.selectMovie)
+	mux.HandleFunc("GET /api/rooms/{id}/events", rooms.events)
+	mux.HandleFunc("GET /api/rooms/{id}/voice", rooms.voice)
+	mux.HandleFunc("POST /api/rooms/{id}/control", rooms.control)
+	mux.HandleFunc("GET /api/movies/{id}/events", rooms.events)
+	mux.HandleFunc("GET /api/movies/{id}/voice", rooms.voice)
+	mux.HandleFunc("POST /api/movies/{id}/control", rooms.control)
+	mux.HandleFunc("POST /api/movies/{id}/subtitles", rooms.addSubtitle)
+	mux.HandleFunc("GET /api/connection", connection)
+	accounts.RegisterRoutes(mux)
+	mux.Handle("GET /assets/", http.FileServer(http.Dir(web)))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, filepath.Join(web, "index.html")) })
+	mux.HandleFunc("GET /index.html", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusSeeOther) })
+
+	all := http.NewServeMux()
+	all.HandleFunc("POST /api/auth/login", accounts.Login)
+	all.Handle("GET /login/", http.StripPrefix("/login", http.FileServer(http.Dir(filepath.Join(web, "login")))))
+	all.Handle("/", accounts.Protect(mux))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method != "GET" && r.Method != "HEAD" {
+			origin := r.Header.Get("Origin")
+			u, err := url.Parse(origin)
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" || (origin != "" && (err != nil || !strings.EqualFold(u.Host, r.Host) || (u.Scheme != "http" && u.Scheme != "https"))) {
+				httpx.Error(w, http.StatusForbidden, "请从放映室页面提交请求。")
+				return
+			}
+		}
+		all.ServeHTTP(w, r)
+	}), nil
+}

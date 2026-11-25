@@ -1,0 +1,40 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { Captions, RotateCcw, Minus, Plus } from 'lucide-vue-next'
+import SubtitleForm from '../subtitles/SubtitleForm.vue'
+
+const props = defineProps({ movie: { type: Object, required: true }, offset: Number, connected: Boolean, subtitleFailed: Boolean })
+const emit = defineEmits(['updated', 'clear-error', 'command'])
+const showSubtitles = defineModel({ type: Boolean, required: true })
+const offsetInput = ref(String(props.offset))
+watch(() => props.offset, value => { offsetInput.value = String(value) })
+const formattedOffset = computed(() => (props.offset > 0 ? '+' : '') + props.offset.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + ' s')
+
+function setOffset() {
+  if (offsetInput.value === '' || !Number.isFinite(Number(offsetInput.value))) return
+  emit('command', 'offset', Number(offsetInput.value))
+}
+</script>
+<template>
+  <section class="panel sync-panel">
+    <div class="panel-heading"><h2><Captions :size="20"/>{{ movie.subtitleName ? '字幕校准' : '补传字幕' }}</h2></div>
+    <SubtitleForm v-if="!movie.subtitleName" :key="movie.id" :movie-id="movie.id" @added="emit('updated', $event)"/>
+    <template v-else>
+      <label class="subtitle-switch"><input type="checkbox" v-model="showSubtitles" @change="emit('clear-error')">本机显示字幕</label>
+      <p v-if="subtitleFailed" class="error" role="status">字幕加载失败，可关闭再开启字幕重试。</p>
+      <p class="offset-value">{{ formattedOffset }}</p>
+      <p class="offset-note">{{ offset > 0 ? '字幕延后显示' : offset < 0 ? '字幕提前显示' : '使用字幕原始时间轴' }}</p>
+      <div class="shift-buttons">
+        <button class="secondary" :disabled="!connected" @click="emit('command', 'shift', -0.5)"><Minus :size="15"/>提前 0.5 秒</button>
+        <button class="secondary" :disabled="!connected" @click="emit('command', 'shift', 0.5)"><Plus :size="15"/>延后 0.5 秒</button>
+      </div>
+      <details class="calibration-details"><summary>精确校准</summary>
+      <form class="exact-offset" @submit.prevent="setOffset">
+        <label for="offset">指定偏移（秒）</label><div><input id="offset" type="number" step="0.001" v-model="offsetInput" required :disabled="!connected"><button class="secondary" :disabled="!connected">应用</button></div>
+      </form>
+      <button class="reset" :disabled="!connected || offset === 0" @click="emit('command', 'offset', 0)"><RotateCcw :size="14"/>恢复原始时间轴</button>
+      </details>
+      <small class="sync-note">偏移调整会同步给房间里的所有人。</small>
+    </template>
+  </section>
+</template>

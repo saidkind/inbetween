@@ -1,7 +1,7 @@
 import { createApp, shallowReactive } from 'vue'
 import App from './App.vue'
-import { checkSession, showLogin } from './auth.js'
-import './style.css'
+import { checkSession, showLogin } from './shared/session.js'
+import './styles/style.css'
 
 async function start() {
   try {

@@ -1,0 +1,138 @@
+package server
+
+import (
+	"database/sql"
+	"math"
+	"sort"
+	"sync"
+	"time"
+
+	"inbetween/internal/httpx"
+	"inbetween/internal/voice"
+)
+
+type screenings struct {
+	db *sql.DB
+	library
+	mu    sync.Mutex
+	rooms map[string]*room
+}
+
+type room struct {
+	id, name  string
+	createdAt time.Time
+	voice     voice.Call
+	movie     movie
+	mu        sync.Mutex
+	deleted   bool
+	playing   bool
+	position  float64
+	updated   time.Time
+	offset    float64
+	revision  uint64
+	viewers   map[chan struct{}]string
+}
+
+type roomPresence struct {
+	Viewers     int      `json:"viewers"` // Number of connected pages for older clients.
+	ViewerNames []string `json:"viewerNames"`
+}
+
+// Call with rm.mu held. Each signed-in username appears once across all its devices.
+func (rm *room) presence() roomPresence {
+	seen := make(map[string]bool)
+	names := make([]string, 0, len(rm.viewers))
+	for _, username := range rm.viewers {
+		if !seen[username] {
+			seen[username] = true
+			names = append(names, username)
+		}
+	}
+	sort.Strings(names)
+	return roomPresence{Viewers: len(rm.viewers), ViewerNames: names}
+}
+
+type snapshot struct {
+	Movie *movie `json:"movie"`
+	subtitleInfo
+	roomPresence
+	Playing  bool    `json:"playing"`
+	Position float64 `json:"position"`
+	Offset   float64 `json:"offset"`
+	Revision uint64  `json:"revision"`
+}
+
+func (s *screenings) find(id string) (*room, bool) {
+	if !validID.MatchString(id) {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rm, ok := s.rooms[id]
+	return rm, ok
+}
+
+// Call with rm.mu held. Position is measured at the instant of the snapshot.
+func (rm *room) state(now time.Time) snapshot {
+	position := rm.position
+	if rm.playing {
+		position += now.Sub(rm.updated).Seconds()
+	}
+	return snapshot{Movie: rm.currentMovie(), subtitleInfo: rm.movie.subtitleInfo, Playing: rm.playing, Position: position,
+		Offset: rm.offset, Revision: rm.revision, roomPresence: rm.presence()}
+}
+
+func (rm *room) notify() {
+	for ch := range rm.viewers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+type command struct {
+	MovieID string   `json:"movieId"`
+	Action  string   `json:"action"`
+	Value   *float64 `json:"value"`
+}
+
+func (rm *room) apply(cmd command, now time.Time) error {
+	state := rm.state(now)
+	switch cmd.Action {
+	case "play":
+		if rm.playing {
+			return nil
+		}
+		rm.updated, rm.playing = now, true
+	case "pause":
+		rm.position, rm.playing = state.Position, false
+	case "seek", "offset", "shift", "ended":
+		if cmd.Value == nil || math.Abs(*cmd.Value) > 365*24*3600 {
+			return httpx.InputError("请输入有效的秒数。")
+		}
+		v := *cmd.Value
+		switch cmd.Action {
+		case "seek":
+			if v < 0 {
+				return httpx.InputError("播放进度不能为负数。")
+			}
+			rm.position, rm.updated = v, now
+		case "ended":
+			// Ignore an ended event if the other viewer has already sought away.
+			if !rm.playing || v <= 0 || state.Position < v-0.6 {
+				return nil
+			}
+			rm.position, rm.playing = v, false
+		case "shift":
+			rm.offset = math.Round((rm.offset+v)*1000) / 1000
+		case "offset":
+			rm.offset = v
+		}
+	default:
+		return httpx.InputError("未知的放映操作。")
+	}
+	rm.revision++
+	rm.notify()
+	return nil
+}
