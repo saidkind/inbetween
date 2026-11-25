@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func TestSubtitleTiming(t *testing.T) {
@@ -23,6 +26,44 @@ func TestSubtitleTiming(t *testing.T) {
 	}
 	if _, err := normalizeSubtitles([]byte("00:00:02,000 --> 00:00:01,000\ntext"), false); err == nil {
 		t.Fatal("accepted reversed timestamps")
+	}
+}
+
+func TestGBKSubtitleIsDecoded(t *testing.T) {
+	// Windows editors save Chinese subtitles as "ANSI" (GBK); rejecting them
+	// sends users off to convert files by hand.
+	gbk := func(text string) []byte {
+		t.Helper()
+		encoded, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	srt := "1\r\n00:00:01,000 --> 00:00:02,000\r\n中文字幕\r\n"
+	got, err := decodeSubtitle(gbk(srt))
+	if err != nil || !strings.Contains(got, "中文字幕") {
+		t.Fatalf("gbk srt = %q, %v", got, err)
+	}
+
+	script := "[V4 Styles]\nFormat: Name, Alignment\nStyle: Default,6\n[Events]\n" +
+		"Format: Marked,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n" +
+		"Dialogue: Marked=1,0:00:01.20,0:00:04.00,Default,,0,0,0,,中文字幕\\N第二行"
+	dir := t.TempDir()
+	if err := SaveSubtitle(context.Background(), dir, "中文字幕.ass", bytes.NewReader(gbk(script))); err != nil {
+		t.Fatal(err)
+	}
+	ass, err := os.ReadFile(filepath.Join(dir, "subtitles.ass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ass), "中文字幕\\N第二行") {
+		t.Fatalf("gbk script lost its text: %s", ass)
+	}
+
+	// Bytes that no accepted encoding maps are still refused.
+	if _, err := decodeSubtitle([]byte{0xff, 0xff, 0xff, 0xff}); err == nil {
+		t.Fatal("accepted undecodable bytes")
 	}
 }
 

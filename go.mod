@@ -1,6 +1,8 @@
 module inbetween
 
-go 1.22
+go 1.23.0
+
+toolchain go1.24.4
 
 require (
 	github.com/gorilla/websocket v1.5.3
@@ -9,4 +11,7 @@ require (
 	golang.org/x/term v0.29.0
 )
 
-require golang.org/x/sys v0.30.0 // indirect
+require (
+	golang.org/x/sys v0.30.0 // indirect
+	golang.org/x/text v0.27.0
+)

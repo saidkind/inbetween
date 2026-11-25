@@ -13,6 +13,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding/simplifiedchinese"
+
 	"inbetween/internal/httpx"
 	"inbetween/shared/formats"
 )
@@ -94,28 +96,60 @@ func normalizeSubtitles(raw []byte, isVTT bool) (string, error) {
 	return out.String(), nil
 }
 
+// Subtitles arrive as UTF-8, as UTF-16 with a byte order mark, or as the
+// GBK/GB18030 text that Windows editors and Chinese subtitle sites still
+// produce. Anything else is refused instead of shown as mojibake.
 func decodeSubtitle(raw []byte) (string, error) {
-	var order binary.ByteOrder
-	if len(raw) >= 2 {
-		switch string(raw[:2]) {
-		case "\xff\xfe":
-			order = binary.LittleEndian
-		case "\xfe\xff":
-			order = binary.BigEndian
-		}
+	text, ok := decodeText(raw)
+	if !ok {
+		return "", httpx.InputError("请将文本字幕保存为 UTF-8、GBK 或带 BOM 的 UTF-16。")
 	}
-	if order != nil && len(raw)%2 == 0 {
-		units := make([]uint16, (len(raw)-2)/2)
-		for i := range units {
-			units[i] = order.Uint16(raw[2+i*2:])
-		}
-		raw = []byte(string(utf16.Decode(units)))
-	}
-	if !utf8.Valid(raw) || strings.ContainsRune(string(raw), 0) {
-		return "", httpx.InputError("请将文本字幕保存为 UTF-8 或带 BOM 的 UTF-16。")
-	}
-	text := strings.TrimPrefix(string(raw), "\uFEFF")
 	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), nil
+}
+
+func decodeText(raw []byte) (string, bool) {
+	if text, ok := decodeUTF16(raw); ok {
+		return text, true
+	}
+	if utf8.Valid(raw) && !strings.ContainsRune(string(raw), 0) {
+		return strings.TrimPrefix(string(raw), "\uFEFF"), true
+	}
+	return decodeGB18030(raw)
+}
+
+func decodeUTF16(raw []byte) (string, bool) {
+	if len(raw) < 2 || len(raw)%2 != 0 {
+		return "", false
+	}
+	var order binary.ByteOrder
+	switch string(raw[:2]) {
+	case "\xff\xfe":
+		order = binary.LittleEndian
+	case "\xfe\xff":
+		order = binary.BigEndian
+	default:
+		return "", false
+	}
+	units := make([]uint16, (len(raw)-2)/2)
+	for i := range units {
+		units[i] = order.Uint16(raw[2+i*2:])
+	}
+	return strings.TrimPrefix(string(utf16.Decode(units)), "\uFEFF"), true
+}
+
+// GB18030 is a superset of GBK and GB2312, the encodings behind "ANSI" in most
+// Chinese subtitle files. The decoder substitutes U+FFFD for bytes it cannot
+// map, so a replacement character means this was some other legacy encoding.
+func decodeGB18030(raw []byte) (string, bool) {
+	decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(raw)
+	if err != nil {
+		return "", false
+	}
+	text := strings.TrimPrefix(string(decoded), "\uFEFF")
+	if strings.ContainsRune(text, '\uFFFD') {
+		return "", false
+	}
+	return text, true
 }
 
 func SaveSubtitle(ctx context.Context, dir, name string, src io.Reader) error {

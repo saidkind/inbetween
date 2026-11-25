@@ -50,7 +50,7 @@ go run .
 | 文件 | 格式 | 单文件上限 |
 | --- | --- | --- |
 | 电影 | MP4、M4V、MOV、3GP、MKV、WebM、AVI、WMV、FLV、TS、MTS、M2TS、MPG、MPEG、VOB、OGV、RM、RMVB | 默认 8 GiB，可在「服务器设置」调整 |
-| 文本字幕 | SRT、VTT、ASS、SSA、SAMI（.smi / .sami），支持 UTF-8 或带 BOM 的 UTF-16 | 16 MiB |
+| 文本字幕 | SRT、VTT、ASS、SSA、SAMI（.smi / .sami），支持 UTF-8、GBK/GB18030 或带 BOM 的 UTF-16 | 16 MiB |
 | 图像字幕 | 蓝光 PGS（.sup） | 128 MiB |
 
 上传后，服务端优先选用标为默认的视频和音频轨道，否则选用第一条相应轨道。影片保存为可拖动播放的 H.264 MP4。有声音的影片使用 AAC 音轨。兼容的轨道直接复制，其余轨道转码。带有 DRM 的媒体需要先取得可播放的未加密版本。
