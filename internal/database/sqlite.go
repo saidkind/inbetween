@@ -21,7 +21,7 @@ func Open(dir string) (*sql.DB, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_foreign_keys=on&_busy_timeout=5000&_journal_mode=WAL"}
+	uri := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path), RawQuery: "_foreign_keys=on&_busy_timeout=5000&_journal_mode=WAL"}
 	db, err := sql.Open("sqlite3", uri.String())
 	if err != nil {
 		return nil, err

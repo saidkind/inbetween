@@ -3,4 +3,5 @@
 /frontend/dist/
 /frontend/.env.local
 /inbetween
+/inbetween.exe
 .DS_Store

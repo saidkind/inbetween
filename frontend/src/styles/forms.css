@@ -1,5 +1,8 @@
 .subtitle-switch { display: flex; align-items: center; gap: 8px; margin: 14px 0 12px; font-size: 13px; }
 .subtitle-switch input { margin: 0; width: 15px; height: 15px; accent-color: var(--accent); }
+.subtitle-size { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; margin: 0 0 14px; font-size: 13px; }
+.subtitle-size output { font-family: var(--mono); color: var(--ink); }
+.subtitle-size input { grid-column: 1 / -1; width: 100%; min-height: 24px; margin: 0; accent-color: var(--accent); }
 .offset-value { font: 400 32px/1.2 var(--mono); color: var(--ink); }
 .offset-note, .sync-note, .processing-note { color: var(--muted); font-size: 12px; line-height: 1.65; }
 .offset-note { margin: 4px 0 12px; }

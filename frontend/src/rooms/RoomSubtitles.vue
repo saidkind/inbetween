@@ -2,10 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { Captions, RotateCcw, Minus, Plus } from 'lucide-vue-next'
 import SubtitleForm from '../subtitles/SubtitleForm.vue'
+import { SUBTITLE_SIZE_MAX, SUBTITLE_SIZE_MIN, SUBTITLE_SIZE_STEP } from '../subtitles/subtitleSize.js'
 
 const props = defineProps({ movie: { type: Object, required: true }, offset: Number, connected: Boolean, subtitleFailed: Boolean })
 const emit = defineEmits(['updated', 'clear-error', 'command'])
 const showSubtitles = defineModel({ type: Boolean, required: true })
+const size = defineModel('size', { type: Number, required: true })
 const offsetInput = ref(String(props.offset))
 watch(() => props.offset, value => { offsetInput.value = String(value) })
 const formattedOffset = computed(() => (props.offset > 0 ? '+' : '') + props.offset.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + ' s')
@@ -22,6 +24,11 @@ function setOffset() {
     <template v-else>
       <label class="subtitle-switch"><input type="checkbox" v-model="showSubtitles" @change="emit('clear-error')">本机显示字幕</label>
       <p v-if="subtitleFailed" class="error" role="status">字幕加载失败，可关闭再开启字幕重试。</p>
+      <div class="subtitle-size">
+        <label for="subtitle-size">字幕大小</label><output for="subtitle-size">{{ size }}%</output>
+        <input id="subtitle-size" type="range" :min="SUBTITLE_SIZE_MIN" :max="SUBTITLE_SIZE_MAX" :step="SUBTITLE_SIZE_STEP"
+          :value="size" :aria-valuetext="size + '%'" @input="size = Number($event.target.value)">
+      </div>
       <p class="offset-value">{{ formattedOffset }}</p>
       <p class="offset-note">{{ offset > 0 ? '字幕延后显示' : offset < 0 ? '字幕提前显示' : '使用字幕原始时间轴' }}</p>
       <div class="shift-buttons">
@@ -34,7 +41,7 @@ function setOffset() {
       </form>
       <button class="reset" :disabled="!connected || offset === 0" @click="emit('command', 'offset', 0)"><RotateCcw :size="14"/>恢复原始时间轴</button>
       </details>
-      <small class="sync-note">偏移调整会同步给房间里的所有人。</small>
+      <small class="sync-note">偏移调整会同步给房间里的所有人；字幕大小只影响本机显示。</small>
     </template>
   </section>
 </template>

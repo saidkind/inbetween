@@ -7,6 +7,7 @@ import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Link2, Check, Cop
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
 import VttTrack from '../subtitles/VttTrack.vue'
+import { useSubtitleSize } from '../subtitles/useSubtitleSize.js'
 import MovieUpload from '../library/MovieUpload.vue'
 import RoomSubtitles from './RoomSubtitles.vue'
 import { useRoomPlayback } from './useRoomPlayback.js'
@@ -82,6 +83,7 @@ const { player, duration, elapsed, draftTime, playing, connected, blocked, offse
 })
 const { sharing, localInvite, shareUrl, copied, copyInput, copyLink } =
   useRoomInvite(props.room.id, message => { error.value = message })
+const { size: subtitleSize } = useSubtitleSize(player)
 const screen = ref(null)
 const expanded = ref(false)
 const muted = ref(false)
@@ -143,7 +145,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
           @ended="command('ended', duration)" @error="mediaError = '无法读取影片，请确认此浏览器支持影片的编码。'">
           <VttTrack v-if="showSubtitles && movie.subtitleName && !overlayKind" :src="movieBase + '/subtitles'" :srt="/\.srt$/i.test(movie.subtitleName)" :offset="offset" @error="subtitleFailed = true"/>
         </video>
-        <SubtitleOverlay v-if="showSubtitles && overlayKind && player && duration" :key="movie.id" :video="player" :base="movieBase" :kind="overlayKind" :offset="offset" @error="subtitleFailed = true"/>
+        <SubtitleOverlay v-if="showSubtitles && overlayKind && player && duration" :key="movie.id" :video="player" :base="movieBase" :kind="overlayKind" :offset="offset" :scale="subtitleSize / 100" @error="subtitleFailed = true"/>
         <p v-if="mediaError" class="screen-message">{{ mediaError }}</p>
         <button v-else type="button" class="screen-toggle" :disabled="!connected || !duration" @click="toggle"
           :aria-label="blocked ? '加入同步播放' : playing ? '暂停影片' : '播放影片'">
@@ -165,7 +167,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
     <section v-else class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选择电影</h2><button class="secondary" aria-haspopup="dialog" @click="openPicker">选择影片</button></section>
     <aside class="room-sidebar">
     <VoiceChat :base="base" :player="player"/>
-    <RoomSubtitles v-if="movie" v-model="showSubtitles" :movie="movie" :connected="connected" :offset="offset"
+    <RoomSubtitles v-if="movie" v-model="showSubtitles" v-model:size="subtitleSize" :movie="movie" :connected="connected" :offset="offset"
       :subtitle-failed="subtitleFailed" @clear-error="subtitleFailed = false" @command="command" @updated="emit('updated-movie', $event)"/>
     </aside>
   </div>

@@ -2,7 +2,7 @@
 import { apiFetch } from '../shared/session.js'
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 
-const props = defineProps({ video: HTMLVideoElement, base: String, kind: String, offset: Number })
+const props = defineProps({ video: HTMLVideoElement, base: String, kind: String, offset: Number, scale: Number })
 const emit = defineEmits(['error'])
 const container = ref(null)
 const canvas = ref(null)
@@ -53,7 +53,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="container" class="subtitle-overlay">
+  <div ref="container" class="subtitle-overlay" :style="{ '--subtitle-scale': scale || 1 }">
     <canvas v-if="kind === 'pgs'" ref="canvas"></canvas>
   </div>
 </template>

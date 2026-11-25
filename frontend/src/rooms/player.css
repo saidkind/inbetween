@@ -8,6 +8,18 @@
 .screen-image, .video-preview, .preview-empty { aspect-ratio: 16/9; position: relative; overflow: hidden; background: #06080b; }
 .screen-image video, .video-preview video { width: 100%; height: 100%; display: block; object-fit: contain; }
 .screen-image video { position: absolute; inset: 0; }
+/* Subtitle size is a per-viewer setting. Native cues are sized by a generated
+   ::cue rule; ASS.js and libpgs both read --subtitle-scale from the overlay. */
+.subtitle-overlay { --subtitle-scale: 1; }
+.subtitle-overlay .ASS-dialogue [data-text] {
+  font-size: calc(var(--ass-scale) * var(--ass-real-fs) * var(--subtitle-scale) * 1px);
+  line-height: calc(var(--ass-scale) * var(--ass-tag-fs) * var(--subtitle-scale) * 1px);
+  letter-spacing: calc(var(--ass-scale) * var(--ass-tag-fsp) * var(--subtitle-scale) * 1px);
+}
+.subtitle-overlay .ASS-dialogue [data-is="br"] {
+  height: calc(var(--ass-scale) * var(--ass-tag-fs) * var(--subtitle-scale) * 1px / 2);
+}
+.subtitle-overlay canvas { transform: scale(var(--subtitle-scale)); transform-origin: 50% 100%; }
 .screen-toggle { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; display: grid; place-items: center; background: transparent; border: 0; touch-action: manipulation; }
 .screen-toggle:focus-visible { outline-offset: -3px; }
 .big-play { display: inline-flex; gap: 8px; align-items: center; justify-content: center; min-width: 58px; min-height: 58px; padding: 12px; border-radius: 32px; background: #efc58af5; color: #282017; box-shadow: 0 2px 16px #0006; }
