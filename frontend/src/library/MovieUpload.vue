@@ -110,7 +110,7 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
       <div class="panel-heading"><h2><MonitorPlay :size="19"/>画面预览</h2><i class="lamp" :class="{ on: preview }"></i></div>
       <div v-if="!preview" class="preview-empty" aria-hidden="true"><MonitorPlay :size="34"/></div>
       <div v-else class="video-preview">
-        <p v-if="previewError" class="screen-message">浏览器无法预览此原片</p>
+        <p v-if="previewError" class="screen-message">浏览器无法预览原始电影文件</p>
         <video v-else :src="preview" controls playsinline preload="metadata" @error="previewError = true"></video>
       </div>
       <div class="monitor-footer"><span><span class="status-dot"></span>{{ preview ? (previewError ? '此文件需要服务器处理' : video.name) : movieIssue ? '等待完整的电影文件' : '等待载入电影' }}</span></div>

@@ -89,13 +89,13 @@ function subtitleAdded(movie) {
           <button type="button" class="library-info" :aria-expanded="expanded === entry.id" :aria-controls="'file-' + entry.id" @click="expanded = expanded === entry.id ? '' : entry.id">
             文件信息 <ChevronDown :size="14" aria-hidden="true"/>
           </button>
-          <button type="button" class="library-create" @click="emit('create', entry.id)">用此片建房 <ArrowUpRight :size="15" aria-hidden="true"/></button>
+          <button type="button" class="library-create" @click="emit('create', entry.id)">用这部电影建房 <ArrowUpRight :size="15" aria-hidden="true"/></button>
         </div>
         <div v-show="expanded === entry.id" :id="'file-' + entry.id" class="library-file">
           <dl><dt>原始文件名</dt><dd>{{ entry.filename }}</dd>
             <template v-if="entry.subtitleName"><dt>字幕文件</dt><dd>{{ entry.subtitleName }}</dd></template>
           </dl>
-          <DeleteItem v-if="canManage" :endpoint="'/api/movies/' + entry.id" label="删除影片" :name="entry.filename" consequence="影片和外挂字幕将永久删除，正在放映它的房间会停止播放并可重新选片。" @deleted="emit('delete', entry.id)"/>
+          <DeleteItem v-if="canManage" :endpoint="'/api/movies/' + entry.id" label="删除影片" :name="entry.filename" consequence="影片和外挂字幕将永久删除，正在放映它的房间会停止播放并可重新选电影。" @deleted="emit('delete', entry.id)"/>
         </div>
       </article>
     </div>

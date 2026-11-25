@@ -75,8 +75,8 @@ onBeforeUnmount(() => dialog.value?.close())
   <Teleport to="body">
     <dialog ref="dialog" class="film-index" aria-labelledby="index-title" @cancel.prevent="dismiss" @click.self="backdrop">
       <header class="index-head">
-        <h2 id="index-title">从片库选片</h2>
-        <button ref="closeButton" class="index-close" type="button" aria-label="关闭选片" :disabled="busy" @click="dismiss"><X :size="19"/></button>
+        <h2 id="index-title">从片库选电影</h2>
+        <button ref="closeButton" class="index-close" type="button" aria-label="关闭电影选择窗口" :disabled="busy" @click="dismiss"><X :size="19"/></button>
       </header>
       <div class="index-finder" :inert="busy">
         <label class="index-search"><Search :size="17" aria-hidden="true"/><input ref="search" v-model="query" type="search" aria-label="搜索片名或文件名" placeholder="搜索片名或文件名" autocomplete="off"></label>
@@ -119,7 +119,7 @@ onBeforeUnmount(() => dialog.value?.close())
           <small>{{ detailsOpen ? '收起文件信息 ↓' : '查看文件信息 ↑' }}</small><strong>{{ selected?.title || '未选择影片' }}</strong>
         </button>
         <button type="button" class="index-confirm" :disabled="!selected || busy || loading || !!libraryError || (inRoom && draft === selectedId)" @click="emit('choose', draft)">
-          {{ inRoom ? '放映' : '选用此片' }}<ArrowRight :size="17" aria-hidden="true"/>
+          {{ inRoom ? '放映' : '选用这部电影' }}<ArrowRight :size="17" aria-hidden="true"/>
         </button>
       </footer>
     </dialog>

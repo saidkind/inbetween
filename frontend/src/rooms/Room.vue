@@ -47,7 +47,7 @@ async function selectMovie(id, previous) {
     const res = await apiFetch(base + '/movie', {method:'PUT', headers:{'Content-Type':'application/json'},body:JSON.stringify({movieId:id,previousMovieId:previous})})
     if (!res.ok) throw new Error((await res.json()).error)
     return true
-  } catch (e) { pickError.value = e.message || '选片失败，请重试。'; return false }
+  } catch (e) { pickError.value = e.message || '选择电影失败，请重试。'; return false }
   finally { picking.value = false }
 }
 async function confirmMovie(id) {
@@ -76,7 +76,7 @@ const { player, duration, elapsed, draftTime, playing, connected, blocked, offse
     subtitleFailed.value = false
     if (picker.value) {
       movieAtPickerOpen = nextMovie?.id || ''
-      if (!picking.value) pickError.value = '房间已换片，请核对后再放映。'
+      if (!picking.value) pickError.value = '房间里的电影已更换，请核对后再放映。'
     }
   },
 })
@@ -162,7 +162,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
         <button @click="fullScreen" :aria-label="expanded ? '退出全屏' : '全屏'"><Maximize :size="18"/></button>
       </div>
     </section>
-    <section v-else class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选片</h2><button class="secondary" aria-haspopup="dialog" @click="openPicker">选择影片</button></section>
+    <section v-else class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选择电影</h2><button class="secondary" aria-haspopup="dialog" @click="openPicker">选择影片</button></section>
     <aside class="room-sidebar">
     <VoiceChat :base="base" :player="player"/>
     <RoomSubtitles v-if="movie" v-model="showSubtitles" :movie="movie" :connected="connected" :offset="offset"

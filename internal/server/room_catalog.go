@@ -151,7 +151,7 @@ func (s *screenings) selectMovie(w http.ResponseWriter, r *http.Request) {
 	}
 	if rm.movie.ID != m.ID {
 		if form.Previous != rm.movie.ID {
-			httpx.Error(w, 409, "房间已换片，请重新选择。")
+			httpx.Error(w, 409, "房间里的电影已更换，请重新选择。")
 			return
 		}
 		if _, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET movie_id=? WHERE id=?", m.ID, rm.id); err != nil {

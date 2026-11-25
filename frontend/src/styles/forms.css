@@ -87,15 +87,8 @@ select > button { display: none; }
 .account-form small { margin-top: -8px; }
 .account-form .error { margin: 0; }
 .room-form { max-width: 620px; }
-.catalog-field { min-width: 0; font-size: 14px; font-weight: 550; }
-.catalog-field > div:first-child span, .catalog-choice p { color: var(--muted); font-size: 12px; font-weight: 400; }
-.catalog-choice { margin-top: 8px; padding: 14px 0; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-block: 1px solid var(--line); }
-.catalog-choice strong { font: 600 19px/1.25 var(--display); overflow-wrap: anywhere; }
-.catalog-choice p { margin-top: 3px; }
 .catalog-link { padding: 8px 0; background: none; color: var(--accent); border: 0; font-size: 14px; text-decoration: underline; text-underline-offset: 4px; }
-.catalog-choice .catalog-link { flex-shrink: 0; }
-.catalog-field > .catalog-link { font-size: 13px; }
-.page-new, .page-account { max-width: 700px; }
+.page-account { max-width: 700px; }
 .user-workbench { grid-template-columns: minmax(250px, .8fr) minmax(0, 1.2fr); }
 .user-list { list-style: none; margin: 0; padding: 0; }
 .user-list li { padding: 12px 0; border-bottom: 1px solid var(--line); }
