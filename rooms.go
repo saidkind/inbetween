@@ -34,17 +34,36 @@ type room struct {
 	updated   time.Time
 	offset    float64
 	revision  uint64
-	viewers   map[chan struct{}]struct{}
+	viewers   map[chan struct{}]string
+}
+
+type roomPresence struct {
+	Viewers     int      `json:"viewers"` // Number of connected pages for older clients.
+	ViewerNames []string `json:"viewerNames"`
+}
+
+// Call with rm.mu held. Each signed-in username appears once across all its devices.
+func (rm *room) presence() roomPresence {
+	seen := make(map[string]bool)
+	names := make([]string, 0, len(rm.viewers))
+	for _, username := range rm.viewers {
+		if !seen[username] {
+			seen[username] = true
+			names = append(names, username)
+		}
+	}
+	sort.Strings(names)
+	return roomPresence{Viewers: len(rm.viewers), ViewerNames: names}
 }
 
 type snapshot struct {
 	Movie *movie `json:"movie"`
 	subtitleInfo
+	roomPresence
 	Playing  bool    `json:"playing"`
 	Position float64 `json:"position"`
 	Offset   float64 `json:"offset"`
 	Revision uint64  `json:"revision"`
-	Viewers  int     `json:"viewers"`
 }
 
 func (s *screenings) find(id string) (*room, bool) {
@@ -64,7 +83,7 @@ func (rm *room) state(now time.Time) snapshot {
 		position += now.Sub(rm.updated).Seconds()
 	}
 	return snapshot{Movie: rm.currentMovie(), subtitleInfo: rm.movie.subtitleInfo, Playing: rm.playing, Position: position,
-		Offset: rm.offset, Revision: rm.revision, Viewers: len(rm.viewers)}
+		Offset: rm.offset, Revision: rm.revision, roomPresence: rm.presence()}
 }
 
 func (rm *room) notify() {
@@ -87,7 +106,7 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch := make(chan struct{}, 1)
 	rm.mu.Lock()
-	rm.viewers[ch] = struct{}{}
+	rm.viewers[ch] = currentSession(r).User.Username
 	rm.notify()
 	rm.mu.Unlock()
 	defer func() {

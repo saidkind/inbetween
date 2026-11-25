@@ -22,8 +22,8 @@ type roomInfo struct {
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
 	Movie     *movie    `json:"movie"`
-	Viewers   int       `json:"viewers"`
-	Playing   bool      `json:"playing"`
+	roomPresence
+	Playing bool `json:"playing"`
 }
 
 func (rm *room) currentMovie() *movie {
@@ -36,7 +36,7 @@ func (rm *room) currentMovie() *movie {
 
 // The caller holds rm.mu, or owns a new room that has not yet been published.
 func (rm *room) info() roomInfo {
-	return roomInfo{ID: rm.id, Name: rm.name, CreatedAt: rm.createdAt, Movie: rm.currentMovie(), Viewers: len(rm.viewers), Playing: rm.playing}
+	return roomInfo{ID: rm.id, Name: rm.name, CreatedAt: rm.createdAt, Movie: rm.currentMovie(), roomPresence: rm.presence(), Playing: rm.playing}
 }
 
 func initializeRoomCatalog(db *sql.DB, l library) error {
@@ -100,7 +100,7 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 	defer rows.Close()
 	s := &screenings{db: db, library: l, rooms: make(map[string]*room)}
 	for rows.Next() {
-		rm := &room{viewers: make(map[chan struct{}]struct{})}
+		rm := &room{viewers: make(map[chan struct{}]string)}
 		var movieID string
 		var ms int64
 		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms); err != nil {
@@ -192,7 +192,7 @@ func (s *screenings) createRoom(w http.ResponseWriter, r *http.Request) {
 		failure(w, err)
 		return
 	}
-	rm := &room{id: hex.EncodeToString(id[:]), name: name, createdAt: time.Now().UTC(), viewers: make(map[chan struct{}]struct{})}
+	rm := &room{id: hex.EncodeToString(id[:]), name: name, createdAt: time.Now().UTC(), viewers: make(map[chan struct{}]string)}
 	s.mu.Lock()
 	if form.MovieID != "" {
 		m, err := s.libraryMovie(form.MovieID)

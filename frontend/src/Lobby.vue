@@ -1,11 +1,12 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { Plus, Projector, Users, ArrowRight, Armchair, Play } from 'lucide-vue-next'
+import { Plus, Projector, ArrowRight, Armchair, Play } from 'lucide-vue-next'
 import { apiFetch } from './auth.js'
 import DeleteItem from './DeleteItem.vue'
+import RoomViewers from './RoomViewers.vue'
 import { filmTitle } from './filmTitle.js'
 
-defineProps({ canManage: Boolean })
+defineProps({ canManage: Boolean, username: {type:String,required:true} })
 const rooms = ref([])
 let revision = 0
 function removeRoom(id) {
@@ -65,7 +66,7 @@ onBeforeUnmount(() => {controller.abort(); clearTimeout(timer)})
           <span class="room-state" :class="{ live: room.playing }"><i class="lamp"></i>{{ room.playing ? '正在放映' : room.movie ? '待放映' : '空房间' }}</span>
           <h3>{{ room.name }}</h3>
           <p v-if="room.movie" class="ticket-film" :title="room.movie.videoName">当前影片 · {{ filmTitle(room.movie.videoName) }}</p>
-          <span class="ticket-viewers"><Users :size="14"/>{{ room.viewers }} 个观看页面在线</span>
+          <RoomViewers :names="room.viewerNames" :username="username"/>
         </div>
         <span class="ticket-entry"><span>进入房间</span><ArrowRight :size="17"/></span>
       </a>

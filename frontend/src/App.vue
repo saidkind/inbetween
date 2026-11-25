@@ -144,7 +144,7 @@ onBeforeUnmount(() => {
   <main :class="'page-' + page">
     <p v-if="accountError" class="error" role="alert">{{ accountError }}</p>
     <p v-if="removedRoom && page === 'lobby'" role="status">{{ removedRoom }}</p>
-    <Lobby v-if="page === 'lobby'" :can-manage="canManage"/>
+    <Lobby v-if="page === 'lobby'" :can-manage="canManage" :username="user.username"/>
     <Users v-else-if="page === 'users'" :super-admin="user.role === 'admin'"/>
     <template v-else-if="page === 'account'">
       <div class="page-heading"><h1>修改密码</h1><p>当前账号 · {{ user.username }}</p></div>
@@ -180,7 +180,7 @@ onBeforeUnmount(() => {
       </section>
     </template>
     <template v-else>
-      <Room v-if="currentRoom" :key="currentRoom.id" :room="currentRoom" :movies="movies" @deleted="roomDeleted" @updated-movie="updateMovie" @refresh-library="refreshMovies"/>
+      <Room v-if="currentRoom" :key="currentRoom.id" :room="currentRoom" :movies="movies" :username="user.username" @deleted="roomDeleted" @updated-movie="updateMovie" @refresh-library="refreshMovies"/>
       <p v-else-if="!roomError" class="empty">正在打开放映室…</p>
       <div v-else class="empty panel"><h2>{{ roomError }}</h2><button class="secondary" @click="attempt++">重试</button><a href="#rooms">返回大厅</a></div>
     </template>

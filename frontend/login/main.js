@@ -1,4 +1,4 @@
 import { createApp } from 'vue'
 import Login from './Login.vue'
-import '../src/style.css'
+import './login.css'
 createApp(Login).mount('#app')

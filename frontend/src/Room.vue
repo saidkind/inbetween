@@ -9,8 +9,9 @@ import VttTrack from './VttTrack.vue'
 import MovieUpload from './MovieUpload.vue'
 import SubtitleForm from './SubtitleForm.vue'
 import VoiceChat from './VoiceChat.vue'
+import RoomViewers from './RoomViewers.vue'
 
-const props = defineProps({ room: {type:Object,required:true}, movies: {type:Array,required:true} })
+const props = defineProps({ room: {type:Object,required:true}, movies: {type:Array,required:true}, username: {type:String,required:true} })
 const emit = defineEmits(['updated-movie','refresh-library','deleted'])
 const movie = ref(props.room.movie)
 const movieBase = computed(() => movie.value ? '/api/movies/' + movie.value.id : '')
@@ -73,7 +74,7 @@ const blocked = ref(false)
 const muted = ref(false)
 const offset = ref(0)
 const offsetInput = ref('0')
-const viewers = ref(0)
+const viewerNames = ref(null)
 const error = ref('')
 const mediaError = ref('')
 const sharing = ref(false)
@@ -234,7 +235,7 @@ onMounted(async () => {
     receivedAt = performance.now()
     connected.value = true
     playing.value = next.playing
-    viewers.value = next.viewers
+    viewerNames.value = next.viewerNames
     if (offset.value !== next.offset) {
       offset.value = next.offset
       offsetInput.value = String(next.offset)
@@ -272,7 +273,7 @@ onBeforeUnmount(() => {
   <a class="back-link" href="#rooms"><ArrowLeft :size="15"/>放映室大厅</a>
   <div class="room-heading page-heading">
     <div class="room-heading-copy"><h1>{{ room.name }}</h1>
-      <div class="room-subline"><span class="presence" role="status"><i class="lamp" :class="{ on: connected }"></i>{{ connected ? viewers + ' 个观看页面在线' : '正在连接放映室…' }}</span>
+      <div class="room-subline"><RoomViewers role="status" :names="connected ? viewerNames : null" :username="username"/>
         <span v-if="movie" :title="movie.videoName">当前影片 · {{ filmTitle(movie.videoName) }}</span>
       </div>
     </div>

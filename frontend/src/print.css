@@ -1,0 +1,10 @@
+:root {
+  --oxblood: #82352b;
+  --press: #203b36;
+  --stock: #eee3c9;
+  --cream: #f8efd9;
+  --brass: #e6c38c;
+  --grain: url('./assets/paper-grain.webp');
+  --display: 'Spectral', Georgia, 'Songti SC', 'Noto Serif CJK SC', 'STSong', serif;
+  --mono: 'Courier Prime', 'Courier New', ui-monospace, monospace;
+}

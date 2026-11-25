@@ -7,10 +7,31 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRoomPresenceCountsEachAccountOnce(t *testing.T) {
+	first, second, friend := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	rm := &room{viewers: map[chan struct{}]string{first: "b", second: "b", friend: "a"}}
+	check := func(pages int, names []string) {
+		t.Helper()
+		for _, p := range []roomPresence{rm.info().roomPresence, rm.state(time.Now()).roomPresence} {
+			if p.Viewers != pages || p.ViewerNames == nil || !slices.Equal(p.ViewerNames, names) {
+				t.Fatalf("got %+v, want %d pages and viewers %v", p, pages, names)
+			}
+		}
+	}
+	check(3, []string{"a", "b"})
+	delete(rm.viewers, first)
+	check(2, []string{"a", "b"})
+	delete(rm.viewers, second)
+	check(1, []string{"a"})
+	delete(rm.viewers, friend)
+	check(0, []string{})
+}
 
 func TestRoomCatalogSeparatesFilmsFromRooms(t *testing.T) {
 	dir := t.TempDir()

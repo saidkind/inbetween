@@ -1,0 +1,140 @@
+@import '../src/print.css';
+
+:root {
+  --paper: var(--stock);
+  --ink: #292620;
+  --muted: #615c50;
+  --wine: var(--oxblood);
+  --gutter: clamp(24px, 3.6vw, 56px);
+  color: var(--ink);
+  background: var(--press);
+  font: 16px/1.5 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+* { box-sizing: border-box; }
+body, h1, p { margin: 0; }
+button, input { font: inherit; }
+button { cursor: pointer; }
+svg { flex-shrink: 0; stroke-width: 1.65; }
+:focus-visible { outline: 3px solid var(--wine); outline-offset: 3px; }
+
+.box-office {
+  display: grid;
+  align-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: clamp(22px, 5vw, 84px);
+  background: var(--grain), radial-gradient(ellipse at 50% 42%, #375248, #172e2b 84%);
+  background-blend-mode: soft-light;
+}
+.admission {
+  width: min(1090px, 100%);
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
+  filter: drop-shadow(2px 12px 18px #09191366);
+}
+.masthead, .ticket {
+  mask: radial-gradient(circle at var(--seam) top, transparent 9px, black 10px) top / 100% 51% no-repeat,
+        radial-gradient(circle at var(--seam) bottom, transparent 9px, black 10px) bottom / 100% 51% no-repeat;
+}
+.masthead {
+  --seam: right;
+  position: relative; isolation: isolate;
+  min-height: clamp(460px, 43vw, 558px);
+  padding: clamp(24px, 2.8vw, 44px);
+  color: var(--press);
+  background: #e8c58f url('./box-office.webp') center bottom / cover no-repeat;
+}
+.masthead::after { content: ''; position: absolute; inset: 9px; border: 1px solid #57483269; pointer-events: none; }
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .19em;
+  font: italic 600 clamp(44px, 5.1vw, 74px)/1 'Castoro', Georgia, serif;
+  letter-spacing: -.055em;
+}
+.brand-mark { display: inline-flex; color: var(--wine); }
+.brand-mark svg { width: .55em; height: .55em; }
+
+.ticket {
+  --seam: left;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: var(--gutter);
+  background: var(--grain) var(--paper);
+  background-blend-mode: soft-light;
+  border-left: 1px dashed #8e7758;
+  box-shadow: inset 0 4px var(--wine), inset 0 -4px var(--wine);
+  color-scheme: light;
+}
+.ticket-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; padding-bottom: 14px; border-bottom: 4px double #998b6b; }
+h1 { color: var(--wine); font: 750 clamp(30px, 3vw, 40px)/1.25 var(--display); letter-spacing: -.035em; }
+.ticket-heading svg { box-sizing: content-box; padding: 5px; border: 3px double currentColor; border-radius: 50%; color: var(--wine); transform: rotate(-14deg); }
+form, .field { display: grid; }
+form { gap: 19px; }
+.field { gap: 7px; }
+label { font-size: 14px; font-weight: 600; }
+input {
+  width: 100%; min-width: 0; height: 48px; padding: 10px 13px;
+  border: 1px solid #9f9583; border-radius: 4px;
+  color: var(--ink); background: #fffaf0;
+}
+input:focus-visible { border-color: var(--wine); outline-width: 2px; outline-offset: 1px; }
+.password-entry { position: relative; }
+.password-entry input { padding-right: 48px; }
+.visibility {
+  position: absolute; inset: 2px 2px 2px auto; width: 44px;
+  display: grid; place-items: center; color: var(--muted);
+  background: transparent; border: 0; border-radius: 3px;
+}
+.visibility:hover { color: var(--wine); background: #792f330a; }
+.visibility:focus-visible { outline-offset: -4px; }
+.admit {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 48px; margin-top: 3px; padding: 10px 17px;
+  border: 3px double #c8967c; border-radius: 2px; color: #fff9ed; background: var(--wine); font-weight: 600;
+}
+.admit:hover:not(:disabled) { background: #672329; }
+.admit:active:not(:disabled) { background: #531d21; }
+.admit:disabled { cursor: progress; }
+.ticket-stub {
+  display: flex; align-items: center; gap: 9px;
+  margin-top: 26px; padding-top: 16px;
+  border-top: 1px solid #b5a584; color: var(--muted); font-size: 13px;
+}
+.notice { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.notice svg { margin-top: 2px; }
+.success { color: #355b43; }
+.failure { color: #8b2429; }
+@media (prefers-reduced-motion: no-preference) {
+  .spinner { animation: turn 1s linear infinite; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+}
+
+@media (max-width: 740px) {
+  .box-office { padding: 20px 14px; }
+  .admission { width: min(460px, 100%); grid-template-columns: minmax(0, 1fr); }
+  .masthead, .ticket {
+    mask: radial-gradient(circle at left var(--seam), transparent 8px, black 9px) left / 51% 100% no-repeat,
+          radial-gradient(circle at right var(--seam), transparent 8px, black 9px) right / 51% 100% no-repeat;
+  }
+  .masthead {
+    --seam: bottom;
+    display: flex; flex-direction: column; justify-content: center;
+    min-height: clamp(128px, 34vw, 158px); padding: 20px;
+    background: var(--grain) #e8c58f; background-blend-mode: soft-light;
+  }
+  .masthead::before {
+    content: ''; z-index: -1; position: absolute; inset: 0 0 0 42%;
+    background: url('./box-office.webp') 68% 76% / cover no-repeat;
+    mask-image: linear-gradient(to right, transparent, black 31%);
+  }
+  .brand { font-size: clamp(25px, 7.4vw, 38px); }
+  .ticket { --seam: top; padding: 24px; border: 0; border-top: 1px dashed #8e7758; box-shadow: inset 0 -4px var(--wine); }
+  .ticket-heading { margin-bottom: 18px; padding-bottom: 10px; }
+  .ticket-stub { margin-top: 22px; }
+  form { gap: 15px; }
+}
