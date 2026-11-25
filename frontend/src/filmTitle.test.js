@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { catalogEntry } from './filmTitle.js'
+
+test('same-title releases keep distinct IDs, raw filenames and subtitle formats', () => {
+  const web = catalogEntry({ id: 'web', videoName: '1917.2019.1080p.WEB-DL.mkv', subtitleName: '中文.SSA' })
+  const disc = catalogEntry({ id: 'disc', videoName: '1917.2019.2160p.BluRay.mp4' })
+  assert.equal(web.title, '1917')
+  assert.equal(web.year, '2019')
+  assert.equal(disc.title, web.title)
+  assert.notEqual(disc.id, web.id)
+  assert.equal(web.version, '1080p · WEB-DL · MKV')
+  assert.equal(disc.version, '2160p · BluRay · MP4')
+  assert.equal(web.subtitle, 'SSA')
+  assert.equal(web.filename, '1917.2019.1080p.WEB-DL.mkv')
+})
+
+test('ordinary filenames retain numeric titles and only expose known metadata', () => {
+  const plain = catalogEntry({ id: 'old', videoName: 'Class of 1984.mov' })
+  assert.equal(plain.title, 'Class of 1984')
+  assert.equal(plain.year, '')
+  assert.equal(plain.version, 'MOV')
+  assert.equal(plain.subtitle, '暂无')
+  const dated = catalogEntry({ videoName: '城市之光 (1931).mkv' })
+  assert.equal(dated.title, '城市之光')
+  assert.equal(dated.year, '1931')
+})

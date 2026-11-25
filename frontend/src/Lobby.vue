@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { Plus, Projector, ArrowRight, Armchair, Play } from 'lucide-vue-next'
+import { Plus, Pause, ArrowRight, Armchair, Play } from 'lucide-vue-next'
 import { apiFetch } from './auth.js'
 import DeleteItem from './DeleteItem.vue'
 import RoomViewers from './RoomViewers.vue'
@@ -8,6 +8,11 @@ import { filmTitle } from './filmTitle.js'
 
 defineProps({ canManage: Boolean, username: {type:String,required:true} })
 const rooms = ref([])
+const stateLabels = { playing: '正在放映', ready: '待放映', empty: '空房间' }
+const roomCards = computed(() => rooms.value.map(room => ({
+  room,
+  state: !room.movie ? 'empty' : room.playing ? 'playing' : 'ready',
+})))
 let revision = 0
 function removeRoom(id) {
   revision++
@@ -44,7 +49,6 @@ onBeforeUnmount(() => {controller.abort(); clearTimeout(timer)})
   <section class="lobby-hero" aria-labelledby="lobby-title">
     <div class="hero-copy">
       <h1 id="lobby-title">放映室大厅</h1>
-      <p>选一间房，和朋友同步看电影、聊语音。</p>
       <div class="hero-actions">
         <a v-if="quickRoom" class="primary" :href="'#room/' + quickRoom.id"><Play :size="15" fill="currentColor"/>进入房间</a>
         <a :class="quickRoom ? 'hero-secondary' : 'primary'" href="#new"><Plus :size="17"/>创建房间</a>
@@ -59,20 +63,25 @@ onBeforeUnmount(() => {controller.abort(); clearTimeout(timer)})
     <p v-if="error" class="error" role="alert">{{ error }} <button class="secondary" @click="refresh">重试</button></p>
     <p v-if="loading" class="empty" role="status">正在读取房间…</p>
     <div v-else-if="rooms.length" class="room-grid">
-      <div v-for="room in rooms" :key="room.id" class="room-record">
-      <a class="room-card" :href="'#room/' + room.id">
-        <span class="ticket-icon" aria-hidden="true"><component :is="room.movie ? Projector : Armchair" :size="28"/></span>
-        <div class="ticket-main">
-          <span class="room-state" :class="{ live: room.playing }"><i class="lamp"></i>{{ room.playing ? '正在放映' : room.movie ? '待放映' : '空房间' }}</span>
-          <h3>{{ room.name }}</h3>
-          <p v-if="room.movie" class="ticket-film" :title="room.movie.videoName">当前影片 · {{ filmTitle(room.movie.videoName) }}</p>
-          <RoomViewers :names="room.viewerNames" :username="username"/>
-        </div>
-        <span class="ticket-entry"><span>进入房间</span><ArrowRight :size="17"/></span>
-      </a>
-      <DeleteItem v-if="canManage" :endpoint="'/api/rooms/' + room.id" label="删除房间" :name="room.name" consequence="房间和邀请链接将永久失效，在线成员会离开房间。影片仍可在片库中观看。" @deleted="removeRoom(room.id)"/>
+      <div v-for="{ room, state } in roomCards" :key="room.id" class="room-record">
+        <a class="room-card" :data-state="state" :href="'#room/' + room.id">
+          <span class="ticket-icon" aria-hidden="true">
+            <Armchair v-if="state === 'empty'" :size="25"/>
+            <span v-else class="film-gate">
+              <component :is="state === 'playing' ? Play : Pause" :size="14" fill="currentColor"/>
+            </span>
+          </span>
+          <div class="ticket-main">
+            <span class="room-state">{{ stateLabels[state] }}</span>
+            <h3>{{ room.name }}</h3>
+            <p v-if="room.movie" class="ticket-film" :title="room.movie.videoName">当前影片 · {{ filmTitle(room.movie.videoName) }}</p>
+            <RoomViewers :names="room.viewerNames" :username="username"/>
+          </div>
+          <span class="ticket-entry"><span>进入房间</span><ArrowRight :size="17"/></span>
+        </a>
+        <DeleteItem v-if="canManage" :endpoint="'/api/rooms/' + room.id" label="删除房间" :name="room.name" consequence="房间和邀请链接将永久失效，在线成员会离开房间。影片仍可在片库中观看。" @deleted="removeRoom(room.id)"/>
       </div>
     </div>
-    <div v-else-if="!error" class="empty empty-list"><Armchair :size="28"/><h3>还没有放映室</h3><p>点击上方「创建房间」，邀请朋友一起看。</p></div>
+    <div v-else-if="!error" class="empty empty-list"><Armchair :size="28"/><h3>还没有放映室</h3><a class="empty-create" href="#new">创建第一个房间 <ArrowRight :size="15"/></a></div>
   </section>
 </template>

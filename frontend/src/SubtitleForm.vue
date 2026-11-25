@@ -4,13 +4,14 @@ import FileDrop from './FileDrop.vue'
 import { apiFetch } from './auth.js'
 
 const props = defineProps({ movieId: { type: String, required: true } })
-const emit = defineEmits(['added'])
+const emit = defineEmits(['added', 'busy'])
 const file = ref(null)
 const busy = ref(false)
 const error = ref('')
 async function save() {
   if (!file.value || busy.value) return
   busy.value = true
+  emit('busy', true)
   error.value = ''
   const data = new FormData()
   data.append('subtitle', file.value)
@@ -20,7 +21,7 @@ async function save() {
     if (!r.ok) throw new Error(m.error)
     emit('added', m)
   } catch (e) { error.value = e.message || '字幕上传失败，请重试。' }
-  finally { busy.value = false }
+  finally { busy.value = false; emit('busy', false) }
 }
 </script>
 <template>

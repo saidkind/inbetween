@@ -1,4 +1,5 @@
 <script setup>
+import SelectCaption from './SelectCaption.js'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { AudioLines, Mic, MicOff, Phone, PhoneOff, Volume2 } from 'lucide-vue-next'
 import captureURL from './voice-capture.js?url&no-inline'
@@ -331,6 +332,7 @@ onBeforeUnmount(() => {
       <summary>音频设备</summary>
       <label for="voice-input">麦克风</label>
       <select id="voice-input" :value="inputId" :disabled="!canList || inputBusy || ['permission','connecting'].includes(state)" @change="selectInput">
+        <SelectCaption/>
         <option value="">{{ defaultDevice('audioinput', '浏览器默认麦克风') }}</option>
         <option v-if="inputId && !inputs.some(d => d.deviceId === inputId)" :value="inputId">上次选择的麦克风（暂未列出）</option>
         <option v-for="(d, i) in inputs" :key="d.deviceId" :value="d.deviceId">{{ d.label || '麦克风 ' + (i + 1) }}</option>
@@ -340,6 +342,7 @@ onBeforeUnmount(() => {
       <p v-if="inputError" class="error" role="alert">{{ inputError }}</p>
       <label for="room-output">输出设备</label>
       <select id="room-output" :value="outputId" :disabled="!canOutput || outputBusy" aria-describedby="room-output-help" @change="selectOutput">
+        <SelectCaption/>
         <option value="">{{ defaultDevice('audiooutput', '系统默认输出') }}</option>
         <option v-if="outputId && !outputs.some(d => d.deviceId === outputId)" :value="outputId">上次选择的输出设备</option>
         <option v-for="(d, i) in outputs" :key="d.deviceId" :value="d.deviceId">{{ d.label || '输出设备 ' + (i + 1) }}</option>

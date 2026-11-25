@@ -1,15 +1,14 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { Projector, Library, Film, Plus, ChevronDown, UsersRound, KeyRound, LogOut, ArrowUpRight, ArrowLeft } from 'lucide-vue-next'
+import { Projector, Library, ChevronDown, UsersRound, KeyRound, LogOut, ArrowLeft } from 'lucide-vue-next'
 import Brand from './Brand.vue'
-import { filmTitle } from './filmTitle.js'
+import MoviePicker from './MoviePicker.vue'
+import { catalogEntry } from './filmTitle.js'
 import Room from './Room.vue'
 import Users from './Users.vue'
 import PasswordForm from './PasswordForm.vue'
 import Lobby from './Lobby.vue'
-import DeleteItem from './DeleteItem.vue'
-import MovieUpload from './MovieUpload.vue'
-import SubtitleForm from './SubtitleForm.vue'
+import MovieLibrary from './MovieLibrary.vue'
 import { apiFetch, endSession } from './auth.js'
 
 const props = defineProps({ user: { type: Object, required: true } })
@@ -64,6 +63,11 @@ async function refreshMovies() {
 }
 function updateMovie(m) {
   movies.value = [m, ...movies.value.filter(item => item.id !== m.id)]
+  if (loadingMovies.value) refreshMovies()
+}
+function removeMovie(id) {
+  movies.value = movies.value.filter(item => item.id !== id)
+  refreshMovies()
 }
 const currentRoom = ref(null)
 const roomError = ref('')
@@ -83,15 +87,27 @@ watch([roomId, attempt], async ([id], _, cleanup) => {
 }, { immediate:true })
 const name = ref('')
 const selection = ref('')
+const choosingMovie = ref(false)
+const selectedFilm = computed(() => {
+  const item = movies.value.find(m => m.id === selection.value)
+  return item && catalogEntry(item)
+})
+function chooseForRoom(id) {
+  selection.value = id
+  choosingMovie.value = false
+}
+function browseMovies() {
+  choosingMovie.value = true
+  refreshMovies()
+}
 const creating = ref(false)
 const createError = ref('')
-const showUpload = ref(false)
-function newWithFilm(m) {
-  selection.value = m.id
+function newWithFilm(id) {
+  selection.value = id
   location.hash = 'new'
 }
 async function createRoom() {
-  if (creating.value || !name.value.trim()) return
+  if (creating.value || !name.value.trim() || (selection.value && !selectedFilm.value)) return
   creating.value = true
   createError.value = ''
   try {
@@ -105,8 +121,7 @@ async function createRoom() {
 }
 watch(page, p => {
   if (p === 'library' || p === 'room' || p === 'new') refreshMovies()
-  if (p !== 'new') { selection.value = ''; createError.value = '' }
-  if (p !== 'library') showUpload.value = false
+  if (p !== 'new') { selection.value = ''; choosingMovie.value = false; createError.value = '' }
 }, { immediate:true })
 const removedRoom = ref('')
 function roomDeleted() {
@@ -154,36 +169,30 @@ onBeforeUnmount(() => {
       <div class="page-heading"><a class="back-link" href="#rooms"><ArrowLeft :size="15"/>放映室大厅</a><h1>创建房间</h1></div>
       <form class="panel account-form room-form" @submit.prevent="createRoom">
         <label>房间名称<input v-model="name" required maxlength="80" placeholder="例如，周五晚场"></label>
-        <label>影片（选填）<select v-model="selection"><option value="">进房后选片</option><option v-for="m in movies" :key="m.id" :value="m.id">{{ m.videoName }}</option></select></label>
+        <section class="catalog-field" aria-label="影片（选填）">
+          <div>影片 <span>选填</span></div>
+          <div class="catalog-choice">
+            <div><strong>{{ selectedFilm?.title || (selection ? '影片暂不可用' : '进房后选片') }}</strong>
+              <p v-if="selectedFilm">{{ [selectedFilm.year, selectedFilm.version].filter(Boolean).join(' · ') }}</p>
+            </div>
+            <button type="button" class="catalog-link" aria-haspopup="dialog" @click="browseMovies">{{ selection ? '换片' : '从片库选片' }} <span aria-hidden="true">→</span></button>
+          </div>
+          <button v-if="selection" type="button" class="catalog-link" @click="chooseForRoom('')">移除影片</button>
+        </section>
         <p class="sync-note">所有已登录用户都可以进入这个房间。</p>
         <p v-if="createError" class="error" role="alert">{{ createError }}</p>
-        <div class="form-actions"><button class="primary" :disabled="creating || !name.trim()">创建并进入</button><a class="secondary" href="#rooms">返回大厅</a></div>
+        <div class="form-actions"><button class="primary" :disabled="creating || !name.trim() || (!!selection && !selectedFilm)">创建并进入</button><a class="secondary" href="#rooms">返回大厅</a></div>
       </form>
+      <MoviePicker v-if="choosingMovie" :movies="movies" :selected-id="selection" :loading="loadingMovies" :library-error="libraryError"
+        @dismiss="choosingMovie = false" @choose="chooseForRoom" @retry="refreshMovies"/>
     </template>
-    <template v-else-if="page === 'library'">
-      <div class="page-heading lobby-heading"><h1>片库</h1><button class="primary" :aria-expanded="showUpload" @click="showUpload = !showUpload"><Plus :size="17"/>{{ showUpload ? '收起上传' : '上传影片' }}</button></div>
-      <MovieUpload v-show="showUpload" @uploaded="updateMovie" @subtitled="updateMovie" @complete="showUpload = false"/>
-      <section class="panel library-panel">
-        <div class="panel-heading"><h2>全部影片</h2><small class="file-count">{{ movies.length }} 部</small></div>
-        <p v-if="loadingMovies" class="empty">正在读取片库…</p>
-        <p v-else-if="!movies.length && !libraryError" class="empty">片库里还没有电影。</p>
-        <div v-for="m in movies" :key="m.id" class="library-item">
-          <div class="movie-row">
-            <span class="film-spool" aria-hidden="true"><Film :size="24"/></span>
-            <div class="movie-title"><h3>{{ filmTitle(m.videoName) }}</h3><p>{{ m.videoName.split('.').at(-1)?.toUpperCase() }}<span aria-hidden="true"> · </span>{{ m.subtitleName ? '已配字幕' : '暂无外挂字幕' }}</p></div>
-            <button class="secondary" @click="newWithFilm(m)">用此片建房<ArrowUpRight :size="15"/></button>
-          </div>
-          <DeleteItem v-if="canManage" :endpoint="'/api/movies/' + m.id" label="删除影片" :name="m.videoName" consequence="影片和外挂字幕将永久删除，正在放映它的房间会停止播放并可重新选片。" @deleted="refreshMovies"/>
-          <details class="file-details"><summary>文件信息</summary><p>{{ m.videoName }}</p><p v-if="m.subtitleName">{{ m.subtitleName }}</p></details>
-          <details v-if="!m.subtitleName"><summary>补传字幕</summary><SubtitleForm :movie-id="m.id" @added="updateMovie"/></details>
-        </div>
-      </section>
-    </template>
+    <MovieLibrary v-else-if="page === 'library'" :movies="movies" :loading="loadingMovies" :error="libraryError" :can-manage="canManage"
+      @create="newWithFilm" @update="updateMovie" @delete="removeMovie" @retry="refreshMovies"/>
     <template v-else>
-      <Room v-if="currentRoom" :key="currentRoom.id" :room="currentRoom" :movies="movies" :username="user.username" @deleted="roomDeleted" @updated-movie="updateMovie" @refresh-library="refreshMovies"/>
+      <Room v-if="currentRoom" :key="currentRoom.id" :room="currentRoom" :movies="movies" :loading-movies="loadingMovies" :library-error="libraryError" :username="user.username" @deleted="roomDeleted" @updated-movie="updateMovie" @refresh-library="refreshMovies"/>
       <p v-else-if="!roomError" class="empty">正在打开放映室…</p>
       <div v-else class="empty panel"><h2>{{ roomError }}</h2><button class="secondary" @click="attempt++">重试</button><a href="#rooms">返回大厅</a></div>
     </template>
-    <p v-if="['library', 'new', 'room'].includes(page) && libraryError" class="error">{{ libraryError }} <button class="secondary" @click="refreshMovies">重新读取片库</button></p>
+    <p v-if="['new', 'room'].includes(page) && libraryError" class="error">{{ libraryError }} <button class="secondary" @click="refreshMovies">重新读取片库</button></p>
   </main>
 </template>

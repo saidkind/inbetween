@@ -1,4 +1,5 @@
 <script setup>
+import MoviePicker from './MoviePicker.vue'
 import { apiFetch, checkSession } from './auth.js'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Link2, Captions, RotateCcw, Minus, Plus, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
@@ -11,7 +12,7 @@ import SubtitleForm from './SubtitleForm.vue'
 import VoiceChat from './VoiceChat.vue'
 import RoomViewers from './RoomViewers.vue'
 
-const props = defineProps({ room: {type:Object,required:true}, movies: {type:Array,required:true}, username: {type:String,required:true} })
+const props = defineProps({ room: {type:Object,required:true}, movies: {type:Array,required:true}, loadingMovies: Boolean, libraryError: String, username: {type:String,required:true} })
 const emit = defineEmits(['updated-movie','refresh-library','deleted'])
 const movie = ref(props.room.movie)
 const movieBase = computed(() => movie.value ? '/api/movies/' + movie.value.id : '')
@@ -21,9 +22,9 @@ const subtitleFailed = ref(false)
 const base = '/api/rooms/' + props.room.id
 const picker = ref(false)
 const uploading = ref(false)
-const choice = ref('')
 const picking = ref(false)
 const pickError = ref('')
+let movieAtPickerOpen = ''
 let movieAtUpload = ''
 let uploadSelection
 function startUpload() {
@@ -31,36 +32,39 @@ function startUpload() {
   uploadSelection = null
 }
 function openPicker() {
-  picker.value = !picker.value
-  if (picker.value) {
-    choice.value = movie.value?.id || ''
-    pickError.value = ''
-    emit('refresh-library')
-  }
+  movieAtPickerOpen = movie.value?.id || ''
+  pickError.value = ''
+  picker.value = true
+  emit('refresh-library')
 }
-async function selectMovie(id, previous = movie.value?.id || '') {
+async function selectMovie(id, previous) {
   if (!id || picking.value) return
   picking.value = true
   pickError.value = ''
   try {
     const res = await apiFetch(base + '/movie', {method:'PUT', headers:{'Content-Type':'application/json'},body:JSON.stringify({movieId:id,previousMovieId:previous})})
     if (!res.ok) throw new Error((await res.json()).error)
-    if (!uploading.value) picker.value = false
     return true
   } catch (e) { pickError.value = e.message || '选片失败，请重试。'; return false }
   finally { picking.value = false }
 }
+async function confirmMovie(id) {
+  if (await selectMovie(id, movieAtPickerOpen)) picker.value = false
+}
+function showUpload() {
+  picker.value = false
+  uploading.value = true
+  pickError.value = ''
+}
 function uploaded(item) {
   emit('updated-movie',item)
-  choice.value = item.id
   uploadSelection = selectMovie(item.id,movieAtUpload)
 }
 async function finishUpload() {
   const selection = uploadSelection
   const selected = await selection
   if (selection !== uploadSelection) return
-  uploading.value = false
-  if (selected) picker.value = false
+  if (selected) uploading.value = false
 }
 const player = ref(null)
 const screen = ref(null)
@@ -228,7 +232,10 @@ onMounted(async () => {
       draftTime.value = null
       mediaError.value = ''
       subtitleFailed.value = blocked.value = false
-      choice.value = next.movie?.id || ''
+      if (picker.value) {
+        movieAtPickerOpen = next.movie?.id || ''
+        if (!picking.value) pickError.value = '房间已换片，请核对后再放映。'
+      }
     }
     movie.value = next.movie
     snapshot = next
@@ -277,20 +284,18 @@ onBeforeUnmount(() => {
         <span v-if="movie" :title="movie.videoName">当前影片 · {{ filmTitle(movie.videoName) }}</span>
       </div>
     </div>
-    <div class="form-actions"><button v-if="movie || picker" class="secondary" :aria-expanded="picker" @click="openPicker"><Clapperboard :size="16"/>{{ picker ? '收起选片' : '更换影片' }}</button>
+    <div class="form-actions"><button v-if="movie" class="secondary" aria-haspopup="dialog" @click="openPicker"><Clapperboard :size="16"/>更换影片</button>
     <button class="primary" :aria-expanded="sharing" @click="sharing = !sharing"><Link2 :size="16"/>邀请同看</button></div>
   </div>
   <div v-if="sharing" class="share panel"><label for="share-url">{{ localInvite ? '异地邀请请先用双方都能访问的网址打开放映室。' : '把房间链接发给朋友，一起同步观看。' }}</label>
     <div><input id="share-url" ref="copyInput" :value="shareUrl" readonly @focus="$event.target.select()"><button class="secondary" @click="copyLink"><component :is="copied ? Check : Copy" :size="15"/>{{ copied ? '已复制' : '复制链接' }}</button></div>
   </div>
-  <section v-show="picker" class="picker-wrap">
-    <form class="account-form panel" @submit.prevent="selectMovie(choice)">
-      <label>从片库选片<select v-model="choice"><option disabled value="">请选择影片</option><option v-for="item in movies" :key="item.id" :value="item.id">{{ item.videoName }}</option></select></label>
-      <div class="form-actions"><button class="primary" :disabled="!choice || choice === movie?.id || picking">在本房间放映</button>
-        <button type="button" class="secondary" @click="uploading = !uploading">{{ uploading ? '收起上传' : '上传新影片' }}</button></div>
-      <p v-if="pickError" class="error" role="alert">{{ pickError }}</p>
-    </form>
-    <MovieUpload v-show="uploading" @start="startUpload" @uploaded="uploaded" @subtitled="emit('updated-movie', $event)" @complete="finishUpload"/>
+  <MoviePicker v-if="picker" in-room :movies="movies" :selected-id="movie?.id || ''" :loading="loadingMovies" :library-error="libraryError" :busy="picking" :action-error="pickError"
+    @retry="emit('refresh-library')" @dismiss="picker = false" @upload="showUpload" @choose="confirmMovie"/>
+  <p v-if="pickError && !picker" class="error" role="alert">{{ pickError }}</p>
+  <section v-show="uploading" class="picker-wrap">
+    <button type="button" class="secondary" @click="uploading = false">收起上传</button>
+    <MovieUpload @start="startUpload" @uploaded="uploaded" @subtitled="emit('updated-movie', $event)" @complete="finishUpload"/>
   </section>
   <div class="room-layout">
     <section v-if="movie" ref="screen" class="screen" :class="{ expanded }">
@@ -319,7 +324,7 @@ onBeforeUnmount(() => {
         <button @click="fullScreen" :aria-label="expanded ? '退出全屏' : '全屏'"><Maximize :size="18"/></button>
       </div>
     </section>
-    <section v-else class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选片</h2><button class="secondary" @click="picker || openPicker()">选择影片</button></section>
+    <section v-else class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选片</h2><button class="secondary" aria-haspopup="dialog" @click="openPicker">选择影片</button></section>
     <aside class="room-sidebar">
     <VoiceChat :base="base" :player="player"/>
     <section v-if="movie" class="panel sync-panel">

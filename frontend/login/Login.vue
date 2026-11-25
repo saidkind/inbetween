@@ -1,7 +1,6 @@
 <script setup>
 import { ref } from 'vue'
 import { ArrowRight, CircleAlert, CircleCheck, Eye, EyeOff, KeyRound, LoaderCircle, Ticket } from 'lucide-vue-next'
-import Brand from '../src/Brand.vue'
 
 const passwordChanged = new URLSearchParams(location.search).get('changed') === '1'
 const username = ref('')
@@ -36,7 +35,7 @@ async function login() {
   <main class="box-office">
     <div class="admission">
       <header class="masthead">
-        <Brand/>
+        <span class="film-wordmark">Inbetween</span>
       </header>
       <section class="ticket" aria-labelledby="login-heading">
         <div class="ticket-body">
