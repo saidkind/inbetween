@@ -1,0 +1,13 @@
+{
+  "video": {
+    "mp4": "mov", "m4v": "mov", "mov": "mov", "3gp": "mov",
+    "mkv": "matroska", "webm": "matroska", "avi": "avi",
+    "wmv": "asf", "flv": "flv", "ts": "mpegts", "mts": "mpegts", "m2ts": "mpegts",
+    "mpg": "mpeg", "mpeg": "mpeg", "vob": "mpeg", "ogv": "ogg",
+    "rm": "rm", "rmvb": "rm"
+  },
+  "subtitle": {
+    "srt": "vtt", "vtt": "vtt", "ass": "ass", "ssa": "ass",
+    "sup": "pgs", "smi": "vtt", "sami": "vtt"
+  }
+}

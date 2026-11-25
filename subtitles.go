@@ -1,0 +1,176 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+var (
+	blankLine = regexp.MustCompile(`\n[ \t]*\n(?:[ \t]*\n)*`)
+	stamp     = regexp.MustCompile(`^(?:(\d{1,8}):)?([0-5]\d):([0-5]\d)[.,](\d{3})$`)
+)
+
+func timestamp(s string) (string, int64, bool) {
+	m := stamp.FindStringSubmatch(s)
+	if m == nil {
+		return "", 0, false
+	}
+	h, _ := strconv.ParseInt(m[1], 10, 64)
+	min, _ := strconv.ParseInt(m[2], 10, 64)
+	sec, _ := strconv.ParseInt(m[3], 10, 64)
+	ms, _ := strconv.ParseInt(m[4], 10, 64)
+	return fmt.Sprintf("%02d:%02d:%02d.%03d", h, min, sec, ms), ((h*60+min)*60+sec)*1000 + ms, true
+}
+
+func normalizeSubtitles(raw []byte, isVTT bool) (string, error) {
+	if !utf8.Valid(raw) || strings.ContainsRune(string(raw), 0) {
+		return "", inputError{"请将字幕保存为 UTF-8 编码后重试。"}
+	}
+	text := strings.TrimPrefix(string(raw), "\uFEFF")
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	blocks := blankLine.Split(strings.TrimSpace(text), -1)
+	if isVTT {
+		header, _, _ := strings.Cut(blocks[0], "\n")
+		if header != "WEBVTT" && !strings.HasPrefix(header, "WEBVTT ") && !strings.HasPrefix(header, "WEBVTT\t") {
+			return "", inputError{"VTT 字幕缺少 WEBVTT 文件头。"}
+		}
+		blocks = blocks[1:]
+	}
+
+	var out strings.Builder
+	out.WriteString("WEBVTT\n\n")
+	count := 0
+	for _, block := range blocks {
+		lines := strings.Split(block, "\n")
+		if isVTT && (lines[0] == "NOTE" || strings.HasPrefix(lines[0], "NOTE ") || strings.HasPrefix(lines[0], "NOTE\t")) {
+			continue
+		}
+		if isVTT && (lines[0] == "STYLE" || lines[0] == "REGION") {
+			out.WriteString(block + "\n\n")
+			continue
+		}
+		index := 0
+		if !strings.Contains(lines[0], "-->") {
+			index = 1
+		}
+		if len(lines) < index+2 {
+			return "", inputError{fmt.Sprintf("第 %d 条字幕缺少时间轴或字幕文本。", count+1)}
+		}
+		left, right, ok := strings.Cut(lines[index], "-->")
+		fields := strings.Fields(right)
+		if !ok || len(fields) == 0 {
+			return "", inputError{fmt.Sprintf("第 %d 条字幕的时间轴格式有误。", count+1)}
+		}
+		start, a, validStart := timestamp(strings.TrimSpace(left))
+		end, b, validEnd := timestamp(fields[0])
+		if !validStart || !validEnd || b <= a {
+			return "", inputError{fmt.Sprintf("第 %d 条字幕的起止时间有误。", count+1)}
+		}
+		if index == 1 && isVTT {
+			out.WriteString(lines[0] + "\n")
+		}
+		out.WriteString(start + " --> " + end)
+		if isVTT && len(fields) > 1 {
+			out.WriteString(" " + strings.Join(fields[1:], " "))
+		}
+		out.WriteString("\n" + strings.Join(lines[index+1:], "\n") + "\n\n")
+		count++
+	}
+	if count == 0 {
+		return "", inputError{"字幕中没有可播放的字幕条目。"}
+	}
+	return out.String(), nil
+}
+
+func decodeSubtitle(raw []byte) (string, error) {
+	var order binary.ByteOrder
+	if len(raw) >= 2 {
+		switch string(raw[:2]) {
+		case "\xff\xfe":
+			order = binary.LittleEndian
+		case "\xfe\xff":
+			order = binary.BigEndian
+		}
+	}
+	if order != nil && len(raw)%2 == 0 {
+		units := make([]uint16, (len(raw)-2)/2)
+		for i := range units {
+			units[i] = order.Uint16(raw[2+i*2:])
+		}
+		raw = []byte(string(utf16.Decode(units)))
+	}
+	if !utf8.Valid(raw) || strings.ContainsRune(string(raw), 0) {
+		return "", inputError{"请将文本字幕保存为 UTF-8 或带 BOM 的 UTF-16。"}
+	}
+	text := strings.TrimPrefix(string(raw), "\uFEFF")
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), nil
+}
+
+func saveSubtitle(ctx context.Context, dir, name string, src io.Reader) error {
+	ext := extension(name)
+	kind := formats.Subtitle[ext]
+	if kind == "" {
+		return inputError{"不支持此字幕格式，请查看上传区的格式列表。"}
+	}
+	if kind == "pgs" {
+		path := filepath.Join(dir, "subtitles.sup")
+		if err := copyUpload(path, src, maxPGS); err != nil {
+			return err
+		}
+		info, err := probe(ctx, path, "sup", true)
+		if err != nil {
+			return err
+		}
+		stream := info.primary("subtitle")
+		if stream != nil && stream.Codec == "hdmv_pgs_subtitle" {
+			if frames, _ := strconv.Atoi(stream.Frames); frames > 0 && stream.Width > 0 && stream.Height > 0 {
+				return nil
+			}
+		}
+		return inputError{"SUP 中没有可解码的蓝光 PGS 图像字幕。"}
+	}
+	raw, err := io.ReadAll(io.LimitReader(src, maxSubtitle+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxSubtitle {
+		return inputError{"文本字幕超过 16 MiB，请选择较小的文件。"}
+	}
+	text, err := decodeSubtitle(raw)
+	if err != nil {
+		return err
+	}
+	if kind == "ass" {
+		script, err := prepareScript(text)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, "subtitles.ass"), []byte(script), 0600)
+	}
+	if ext == "smi" || ext == "sami" {
+		path := filepath.Join(dir, "source.smi")
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			return err
+		}
+		defer os.Remove(path)
+		var vtt strings.Builder
+		if err := runMedia(ctx, "ffmpeg", "sami", "无法读取 SAMI 字幕。", &vtt, "-v", "error", "-nostdin", "-protocol_whitelist", "file", "-f", "sami", "-i", path, "-f", "webvtt", "pipe:1"); err != nil {
+			return err
+		}
+		text, ext = vtt.String(), "vtt"
+	}
+	vtt, err := normalizeSubtitles([]byte(text), ext == "vtt")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "subtitles.vtt"), []byte(vtt), 0600)
+}
