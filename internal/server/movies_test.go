@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOldWebMRoomStillStreams(t *testing.T) {
@@ -33,7 +34,7 @@ func TestOldWebMRoomStillStreams(t *testing.T) {
 	}
 }
 
-func TestDamagedClusterDoesNotPublishRoom(t *testing.T) {
+func TestDamagedClusterIsRejectedInTheBackground(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires FFmpeg")
 	}
@@ -67,9 +68,36 @@ func TestDamagedClusterDoesNotPublishRoom(t *testing.T) {
 	r.Header.Set("Content-Type", form.FormDataContentType())
 	w := httptest.NewRecorder()
 	l.upload(w, r)
-	entries, err := os.ReadDir(l.dir)
-	if err != nil || len(entries) != 0 || w.Code != 400 || !strings.Contains(w.Body.String(), "电影文件缺少或损坏了部分数据") {
-		t.Fatalf("status %d, response %s, entries %v, error %v", w.Code, w.Body, entries, err)
+	// The upload no longer waits for the conversion, so the damaged file is
+	// reported through the movie status instead of the response.
+	if w.Code != http.StatusCreated {
+		t.Fatalf("upload returned %d: %s", w.Code, w.Body)
+	}
+	var failed movie
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir(l.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("library entries after upload: %v", entries)
+		}
+		m, err := readMovie(filepath.Join(l.dir, entries[0].Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Status == movieFailed {
+			failed = m
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if failed.Status != movieFailed || !strings.Contains(failed.Error, "电影文件缺少或损坏了部分数据") {
+		t.Fatalf("conversion status %q, error %q", failed.Status, failed.Error)
+	}
+	if _, err := os.Stat(filepath.Join(l.dir, failed.ID, "source")); !os.IsNotExist(err) {
+		t.Fatal("a rejected upload kept its source file")
 	}
 }
 

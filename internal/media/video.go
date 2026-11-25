@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"inbetween/internal/httpx"
 	"inbetween/shared/formats"
@@ -113,6 +114,64 @@ func (info mediaInfo) primary(kind string) *mediaStream {
 // Limit simultaneous movie conversions while allowing other users to upload or watch.
 var conversionSlots = make(chan struct{}, 2)
 
+// A hardware encoder keeps the CPU free during a long conversion. A driver can
+// accept the command and still write an empty file, so a candidate is only
+// trusted after a short encode probes back as playable.
+type videoEncoder struct {
+	name    string
+	quality []string
+}
+
+var libx264 = videoEncoder{name: "libx264", quality: []string{"-threads:v", "0", "-preset", "veryfast", "-crf", "20"}}
+
+var hardwareEncoders = []videoEncoder{
+	{name: "h264_amf", quality: []string{"-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-quality", "balanced"}},
+	{name: "h264_nvenc", quality: []string{"-rc", "vbr", "-cq", "22", "-b:v", "0"}},
+	{name: "h264_qsv", quality: []string{"-global_quality", "22", "-preset", "medium"}},
+}
+
+func pickEncoder(works func(videoEncoder) bool) videoEncoder {
+	for _, candidate := range hardwareEncoders {
+		if works(candidate) {
+			return candidate
+		}
+	}
+	return libx264
+}
+
+var (
+	encoderOnce sync.Once
+	chosenEncoder videoEncoder
+)
+
+func hardwareEncoder(ctx context.Context) videoEncoder {
+	encoderOnce.Do(func() {
+		chosenEncoder = pickEncoder(func(candidate videoEncoder) bool { return encoderWorks(ctx, candidate) })
+		if chosenEncoder.name != libx264.name {
+			log.Printf("converting movies with %s", chosenEncoder.name)
+		}
+	})
+	return chosenEncoder
+}
+
+func encoderWorks(ctx context.Context, encoder videoEncoder) bool {
+	dir, err := os.MkdirTemp("", "encoder-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "probe.mp4")
+	args := []string{"-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=10", "-t", "1",
+		"-c:v", encoder.name}
+	args = append(args, encoder.quality...)
+	args = append(args, "-pix_fmt", "yuv420p", "-y", path)
+	if err := runMedia(ctx, "ffmpeg", "", "", nil, args...); err != nil {
+		return false
+	}
+	info, err := probe(ctx, path, "mov", false)
+	return err == nil && info.primary("video") != nil
+}
+
 func PrepareVideo(ctx context.Context, dir, filename string) error {
 	demux := formats.Video(filename)
 	select {
@@ -131,25 +190,42 @@ func PrepareVideo(ctx context.Context, dir, filename string) error {
 		return httpx.InputError("文件中没有可播放的视频轨道。")
 	}
 
-	args := []string{"-v", "error", "-nostdin", "-protocol_whitelist", "file", "-f", demux, "-i", source,
+	head := []string{"-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file", "-f", demux, "-i", source,
 		"-map", "0:" + strconv.Itoa(video.Index), "-map_chapters", "-1", "-map_metadata", "-1", "-sn", "-dn"}
-	if video.Codec == "h264" && video.Pixels == "yuv420p" {
-		args = append(args, "-c:v", "copy")
-	} else {
-		args = append(args, "-c:v", "libx264", "-threads:v", "4", "-preset", "veryfast", "-crf", "20",
-			"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p")
-	}
+	tail := []string{}
 	if audio := info.primary("audio"); audio != nil {
-		args = append(args, "-map", "0:"+strconv.Itoa(audio.Index))
+		tail = append(tail, "-map", "0:"+strconv.Itoa(audio.Index))
 		if audio.Codec == "aac" && audio.Profile == "LC" && audio.Channels <= 2 {
-			args = append(args, "-c:a", "copy")
+			tail = append(tail, "-c:a", "copy")
 		} else {
-			args = append(args, "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k")
+			tail = append(tail, "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k")
 		}
 	}
 	dest := filepath.Join(dir, "video.mp4")
-	args = append(args, "-movflags", "+faststart", dest)
-	if err := runMedia(ctx, "ffmpeg", demux, "无法将影片转换为可播放的 MP4，请确认文件完整且未加密。", nil, args...); err != nil {
+	tail = append(tail, "-movflags", "+faststart", dest)
+
+	codecArgs := func(encoder videoEncoder) []string {
+		args := []string{"-c:v", encoder.name}
+		args = append(args, encoder.quality...)
+		return append(args, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p")
+	}
+	convert := func(encoder videoEncoder) error {
+		args := append(append(append([]string{}, head...), codecArgs(encoder)...), tail...)
+		return runMedia(ctx, "ffmpeg", demux, "无法将影片转换为可播放的 MP4，请确认文件完整且未加密。", nil, args...)
+	}
+	if video.Codec == "h264" && video.Pixels == "yuv420p" {
+		// The picture is already playable: only remux it.
+		args := append(append(append([]string{}, head...), "-c:v", "copy"), tail...)
+		err = runMedia(ctx, "ffmpeg", demux, "无法将影片转换为可播放的 MP4，请确认文件完整且未加密。", nil, args...)
+	} else {
+		encoder := hardwareEncoder(ctx)
+		err = convert(encoder)
+		if err != nil && encoder.name != libx264.name {
+			log.Printf("falling back to %s: %v", libx264.name, err)
+			err = convert(libx264)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	output, err := probe(ctx, dest, "mov", false)

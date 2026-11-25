@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -87,25 +88,89 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, httpx.InputError("创建放映室需要一部电影。已有电影请在片库中打开后补传字幕。"))
 		return
 	}
-	if err := media.PrepareVideo(r.Context(), stage, m.VideoName); err != nil {
-		httpx.Failure(w, err)
-		return
-	}
 	var id [16]byte
 	if _, err = rand.Read(id[:]); err != nil {
 		httpx.Failure(w, err)
 		return
 	}
 	m.ID, m.CreatedAt = hex.EncodeToString(id[:]), time.Now().UTC()
+	m.Status = movieProcessing
+	dir := filepath.Join(l.dir, m.ID)
 	err = writeMovie(stage, m)
 	if err == nil {
-		err = os.Rename(stage, filepath.Join(l.dir, m.ID))
+		err = os.Rename(stage, dir)
 	}
 	if err != nil {
 		httpx.Failure(w, err)
 		return
 	}
+	// The answer must not wait for the conversion: a long film takes minutes, and
+	// the library already lists it as processing.
+	l.convert(dir, m.VideoName)
 	httpx.JSON(w, http.StatusCreated, m)
+}
+
+// convert turns the uploaded file into a playable MP4 in the background and
+// publishes the result. The request that started it has already finished.
+func (l library) convert(dir, name string) {
+	go func() {
+		if err := media.PrepareVideo(context.Background(), dir, name); err != nil {
+			log.Printf("conversion of %s failed: %v", filepath.Base(dir), err)
+			failConversion(dir, err)
+			return
+		}
+		m, err := readMovie(dir)
+		if err != nil {
+			log.Printf("conversion of %s: %v", filepath.Base(dir), err)
+			return
+		}
+		m.Status, m.Error = movieReady, ""
+		if err := writeMovie(dir, m); err != nil {
+			log.Printf("publishing %s: %v", filepath.Base(dir), err)
+		}
+	}()
+}
+
+// Keep the entry so the uploader sees what went wrong, but drop the files: once
+// rejected the source cannot be played and would only waste space.
+func failConversion(dir string, err error) {
+	m, readErr := readMovie(dir)
+	if readErr != nil {
+		os.RemoveAll(dir)
+		return
+	}
+	m.Status, m.Error = movieFailed, err.Error()
+	if writeMovie(dir, m) != nil {
+		os.RemoveAll(dir)
+		return
+	}
+	os.Remove(filepath.Join(dir, "source"))
+	os.Remove(filepath.Join(dir, "video.mp4"))
+}
+
+// A conversion that was running when the server stopped leaves its source
+// behind; pick it up again instead of leaving the movie stuck as processing.
+func (l library) resumeConversions() {
+	entries, err := os.ReadDir(l.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !validID.MatchString(entry.Name()) {
+			continue
+		}
+		dir := filepath.Join(l.dir, entry.Name())
+		m, err := readMovie(dir)
+		if err != nil || m.Status != movieProcessing {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "source")); err != nil {
+			m.Status, m.Error = movieFailed, "转换被中断，请重新上传这部影片。"
+			writeMovie(dir, m)
+			continue
+		}
+		l.convert(dir, m.VideoName)
+	}
 }
 
 func (l library) media(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +183,16 @@ func (l library) media(w http.ResponseWriter, r *http.Request) {
 	var file, mime string
 	switch r.PathValue("kind") {
 	case "video":
+		// The picture appears only after the background conversion, and saying so
+		// beats a bare 404 while the upload is still being prepared.
+		if m, err := readMovie(dir); err == nil && !m.playable() {
+			if m.Status == movieFailed {
+				httpx.Error(w, http.StatusConflict, "这部影片转换失败："+m.Error)
+				return
+			}
+			httpx.Error(w, http.StatusConflict, "影片正在转换中，完成后即可播放。")
+			return
+		}
 		file, mime = "video.mp4", "video/mp4"
 		if _, err := os.Stat(filepath.Join(dir, file)); errors.Is(err, os.ErrNotExist) {
 			file, mime = "video.webm", "video/webm"

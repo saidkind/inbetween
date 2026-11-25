@@ -44,6 +44,8 @@ main.page-library { padding-top: clamp(18px, 2.6vw, 38px); }
 .library-identity { min-width: 0; }
 .library-identity h3 { font-family: var(--display); font-size: clamp(21px, 2vw, 29px); line-height: 1.22; }
 .library-identity p { margin-top: 5px; color: var(--muted); font-size: 13px; }
+.library-state { color: var(--accent); font-weight: 600; }
+.library-state.failed { color: var(--danger); }
 .library-sub, .library-info, .library-create { display: inline-flex; align-items: center; gap: 7px; min-height: 42px; font-size: 13px; white-space: nowrap; }
 .library-sub, .library-info { width: fit-content; color: var(--muted); }
 .library-sub-action, .library-info { padding: 0; border: 0; background: none; }

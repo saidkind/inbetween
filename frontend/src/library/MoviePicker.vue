@@ -93,9 +93,9 @@ onBeforeUnmount(() => dialog.value?.close())
               <button v-if="query.trim()" type="button" class="index-link" @click="clearSearch">清除搜索</button>
             </div>
             <button v-if="start > 0" type="button" class="index-more index-link" @click="showMore(true)">显示前面的影片（{{ start }} 部）</button>
-            <button v-for="(entry, index) in visible" :key="entry.id" type="button" class="index-row" :aria-pressed="entry.id === draft" @click="draft = entry.id" @keydown="navigate($event, index)">
+            <button v-for="(entry, index) in visible" :key="entry.id" type="button" class="index-row" :aria-pressed="entry.id === draft" :disabled="entry.status === 'processing' || entry.status === 'failed'" @click="draft = entry.id" @keydown="navigate($event, index)">
               <span class="index-year">{{ entry.year || '—' }}</span>
-              <span class="index-row-copy"><strong>{{ entry.title }}</strong><small>{{ entry.version }}</small></span>
+              <span class="index-row-copy"><strong>{{ entry.title }}</strong><small>{{ entry.status === 'processing' ? '转换中…' : entry.status === 'failed' ? '转换失败' : entry.version }}</small></span>
               <Check v-if="entry.id === draft" :size="17" aria-hidden="true"/>
             </button>
             <button v-if="limit < matches.length" type="button" class="index-more index-link" @click="showMore()">显示更多影片（余 {{ matches.length - limit }} 部）</button>

@@ -65,26 +65,26 @@ function upload() {
     emit('uploaded', item)
     video.value = null
     subtitle.value = null
-    if (selectedSubtitle) {
-      const form = new FormData()
-      form.append('subtitle', selectedSubtitle)
-      feedback.value = '影片已可播放，正在添加字幕…'
-      try {
-        const res = await apiFetch('/api/movies/' + item.id + '/subtitles', { method: 'POST', body: form })
-        const updated = await res.json()
-        if (!res.ok) throw new Error(updated.error)
-        emit('subtitled', updated)
-      } catch (e) {
-        error.value = e.message || '字幕上传失败，可稍后补传。'
-        feedback.value = '影片已加入片库，可单独补传字幕。'
-        progress.value = null
-        return
-      }
-    }
-    feedback.value = ''
     progress.value = null
     formKey.value++
     emit('complete')
+    // The server answers as soon as the file is stored and converts it behind
+    // the scenes, so the form is usable again right away.
+    const converting = item.status === 'processing'
+    feedback.value = converting ? '已加入片库，服务器正在后台转换，完成后即可放映。' : ''
+    if (!selectedSubtitle) return
+    try {
+      const form = new FormData()
+      form.append('subtitle', selectedSubtitle)
+      const res = await apiFetch('/api/movies/' + item.id + '/subtitles', { method: 'POST', body: form })
+      const updated = await res.json()
+      if (!res.ok) throw new Error(updated.error)
+      emit('subtitled', updated)
+      if (converting) feedback.value = '已加入片库并添加字幕，服务器正在后台转换。'
+    } catch (e) {
+      error.value = e.message || '字幕上传失败，可稍后补传。'
+      feedback.value = '影片已加入片库，可单独补传字幕。'
+    }
   }
   xhr.onerror = () => { progress.value = null; error.value = '连接中断，请检查网络后重新上传。' }
   xhr.send(data)

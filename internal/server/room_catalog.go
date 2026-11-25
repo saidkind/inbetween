@@ -79,7 +79,16 @@ func (s *screenings) libraryMovie(id string) (movie, error) {
 	if os.IsNotExist(err) {
 		return movie{}, httpx.InputError("所选影片已不存在。")
 	}
-	return m, err
+	if err != nil {
+		return m, err
+	}
+	if m.Status == movieFailed {
+		return movie{}, httpx.Problem{Status: http.StatusConflict, Message: "这部影片转换失败：" + m.Error}
+	}
+	if !m.playable() {
+		return movie{}, httpx.Problem{Status: http.StatusConflict, Message: "这部影片正在转换中，完成后才能放映。"}
+	}
+	return m, nil
 }
 
 func (s *screenings) createRoom(w http.ResponseWriter, r *http.Request) {

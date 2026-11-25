@@ -18,6 +18,9 @@ func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.H
 		return nil, err
 	}
 	l := library{dir: dataDir, settings: store}
+	// A conversion that was running when the server stopped is resumed before
+	// the library is served, so no movie stays stuck as "processing".
+	l.resumeConversions()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/movies", l.list)
 	mux.HandleFunc("POST /api/movies", l.upload)
