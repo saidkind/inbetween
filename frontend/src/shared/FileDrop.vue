@@ -2,12 +2,16 @@
 import { ref, computed } from 'vue'
 import { Film, Captions, Upload, Check } from 'lucide-vue-next'
 import formats from '../../../shared/formats/media-formats.json'
-const props = defineProps({ kind: String, file: File, disabled: Boolean, optional: Boolean })
+import { formatBytes } from './bytes.js'
+import { DEFAULT_MAX_UPLOAD_BYTES } from './settings.js'
+const props = defineProps({ kind: String, file: File, disabled: Boolean, optional: Boolean, maxBytes: { type: Number, default: 0 } })
 const emit = defineEmits(['pick', 'error'])
 const input = ref(null)
 const depth = ref(0)
 const extensions = computed(() => Object.keys(formats[props.kind]))
 const accept = computed(() => extensions.value.map(ext => '.' + ext).join(','))
+// Movies follow the administrator's upload limit; subtitle limits are fixed.
+const videoLimit = computed(() => props.maxBytes > 0 ? props.maxBytes : DEFAULT_MAX_UPLOAD_BYTES)
 function pick(files) {
   if (!files?.length || props.disabled) return
   if (files.length !== 1) return emit('error', '每个位置请选择一个文件。')
@@ -18,9 +22,9 @@ function pick(files) {
     return emit('error', '不支持此文件类型。可选格式为 ' + extensions.value.join('、') + '。')
   }
   if (!file.size) return emit('error', '文件为空，请重新选择。')
-  const limitMiB = video ? 8192 : ext === 'sup' ? 128 : 16
-  if (file.size > limitMiB * 1024 ** 2) {
-    return emit('error', video ? '电影超过 8 GiB。' : '此字幕超过 ' + limitMiB + ' MiB。')
+  const limit = video ? videoLimit.value : (ext === 'sup' ? 128 : 16) * 1024 ** 2
+  if (file.size > limit) {
+    return emit('error', video ? '电影超过 ' + formatBytes(limit) + ' 的上传上限。' : '此字幕超过 ' + formatBytes(limit) + '。')
   }
   emit('pick', file)
 }
@@ -48,7 +52,7 @@ function size(bytes) {
     <span class="file-icon"><component :is="kind === 'video' ? Film : Captions" :size="24" /></span>
     <span class="drop-copy">
       <strong>{{ file?.name || (kind === 'video' ? '选择或拖入电影' : '选择或拖入字幕') }}</strong>
-      <small>{{ file ? size(file.size) + ' · 点击更换' : (kind === 'video' ? '单个文件最大 8 GiB' : '文本最大 16 MiB · SUP 最大 128 MiB') }}</small>
+      <small>{{ file ? size(file.size) + ' · 点击更换' : (kind === 'video' ? '单个文件最大 ' + formatBytes(videoLimit) : '文本最大 16 MiB · SUP 最大 128 MiB') }}</small>
     </span>
     <component :is="file ? Check : Upload" class="drop-action" :size="17"/>
   </button>

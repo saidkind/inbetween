@@ -12,7 +12,7 @@ import (
 )
 
 func TestAddSubtitlePublishesOneCompleteTrack(t *testing.T) {
-	s := &screenings{library: library{t.TempDir()}, rooms: make(map[string]*room)}
+	s := &screenings{library: testLibrary(t, t.TempDir()), rooms: make(map[string]*room)}
 	id := strings.Repeat("c", 32)
 	dir := filepath.Join(s.dir, id)
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -78,7 +78,7 @@ func TestAddSubtitlePublishesOneCompleteTrack(t *testing.T) {
 		t.Fatalf("staging after upload: %v, %v", staging, err)
 	}
 	// A fresh library reader must see the persisted attachment.
-	reopened, err := library{s.dir}.movies()
+	reopened, err := library{dir: s.dir}.movies()
 	if err != nil || len(reopened) != 1 || reopened[0].subtitleInfo != m.subtitleInfo {
 		t.Fatal("attachment missing after restart")
 	}

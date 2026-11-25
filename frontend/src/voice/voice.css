@@ -16,6 +16,9 @@
 .voice-member-row.speaking > span { color: var(--live); }
 .voice-member-row.speaking .voice-member-icon { background: #233e36; }
 .voice-volume { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.voice-level { height: 4px; margin: 7px 0 0 38px; background: var(--raised); border-radius: 2px; overflow: hidden; }
+.voice-level span { display: block; height: 100%; width: 0; background: var(--live); transition: width 80ms linear; }
+.voice-warning { color: var(--danger); }
 .voice-volume label { display: flex; align-items: center; gap: 6px; }
 .voice-volume output { font-family: var(--mono); color: var(--ink); }
 .voice-volume input { grid-column: 1 / -1; width: 100%; min-height: 24px; margin: 0; accent-color: var(--accent); }

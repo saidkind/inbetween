@@ -36,7 +36,7 @@ func TestMKVConversion(t *testing.T) {
 
 func TestMissingMovieHeader(t *testing.T) {
 	dir := t.TempDir()
-	err := SaveMovie(filepath.Join(dir, "source"), "partial.MKV", bytes.NewReader(make([]byte, 32)))
+	err := SaveMovie(filepath.Join(dir, "source"), "partial.MKV", bytes.NewReader(make([]byte, 32)), 1<<30)
 	var bad httpx.InputError
 	if !errors.As(err, &bad) || bad.Error() != incompleteMedia {
 		t.Fatalf("expected an incomplete movie error, got %v", err)

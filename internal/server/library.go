@@ -21,7 +21,15 @@ type movie struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-type library struct{ dir string }
+// The movie upload limit comes from the administrator's server settings.
+type uploadLimits interface {
+	MaxUploadBytes() (int64, error)
+}
+
+type library struct {
+	dir      string
+	settings uploadLimits
+}
 
 var validID = regexp.MustCompile("^[a-f0-9]{32}$")
 

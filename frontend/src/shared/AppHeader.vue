@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { Projector, Library, ChevronDown, UsersRound, KeyRound, LogOut } from 'lucide-vue-next'
+import { Projector, Library, ChevronDown, UsersRound, KeyRound, LogOut, Settings } from 'lucide-vue-next'
 import Brand from './Brand.vue'
 import { apiFetch, endSession } from './session.js'
 
@@ -52,6 +52,7 @@ onBeforeUnmount(() => {
       <div class="account-popover">
         <a href="#account" @click="closeMenu"><KeyRound :size="16"/>修改密码</a>
         <a v-if="canManage" href="#users" @click="closeMenu"><UsersRound :size="16"/>用户管理</a>
+        <a v-if="canManage" href="#settings" @click="closeMenu"><Settings :size="16"/>服务器设置</a>
         <button :disabled="signingOut" @click="logout"><LogOut :size="16"/>退出登录</button>
       </div>
     </details>

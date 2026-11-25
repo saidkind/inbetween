@@ -1,10 +1,12 @@
 <script setup>
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ArrowUpRight, CircleAlert, LoaderCircle, MonitorPlay } from 'lucide-vue-next'
 import FileDrop from '../shared/FileDrop.vue'
 import { apiFetch, showLogin } from '../shared/session.js'
+import { DEFAULT_MAX_UPLOAD_BYTES, loadSettings, settings } from '../shared/settings.js'
 import { checkMovie } from './checkMovie.js'
 const emit = defineEmits(['uploaded', 'subtitled', 'start', 'complete'])
+const maxUploadBytes = computed(() => settings.value.maxUploadBytes || DEFAULT_MAX_UPLOAD_BYTES)
 const formKey = ref(0)
 const feedback = ref('')
 const video = ref(null)
@@ -87,6 +89,7 @@ function upload() {
   xhr.onerror = () => { progress.value = null; error.value = '连接中断，请检查网络后重新上传。' }
   xhr.send(data)
 }
+onMounted(loadSettings)
 onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
 </script>
 
@@ -94,7 +97,7 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
   <div class="workbench">
     <form :key="formKey" class="panel upload-panel" @submit.prevent="upload">
       <div class="panel-heading"><h2>导入文件</h2></div>
-      <FileDrop kind="video" :file="video" :disabled="progress !== null" @pick="picked('video', $event)" @error="error = $event"/>
+      <FileDrop kind="video" :file="video" :disabled="progress !== null" :max-bytes="maxUploadBytes" @pick="picked('video', $event)" @error="error = $event"/>
       <FileDrop kind="subtitle" optional :file="subtitle" :disabled="progress !== null" @pick="picked('subtitle', $event)" @error="error = $event"/>
       <p class="error" v-if="movieIssue || error" role="alert"><CircleAlert :size="17"/>{{ movieIssue || error }}</p>
       <button class="primary upload-btn" :disabled="!canUpload">

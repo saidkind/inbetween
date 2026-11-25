@@ -15,7 +15,7 @@ import (
 func TestDelegatedCatalogManagement(t *testing.T) {
 	dir := t.TempDir()
 	db, accounts := testAccounts(t, dir)
-	library := library{dir}
+	library := library{dir: dir}
 	film := strings.Repeat("a", 32)
 	path := filepath.Join(dir, film)
 	if err := os.Mkdir(path, 0700); err != nil {
@@ -119,7 +119,7 @@ func TestDelegatedCatalogManagement(t *testing.T) {
 func TestRecoverInterruptedMovieDeletion(t *testing.T) {
 	dir := t.TempDir()
 	db, _ := testAccounts(t, dir)
-	l := library{dir}
+	l := library{dir: dir}
 	id := strings.Repeat("c", 32)
 	if err := os.Mkdir(filepath.Join(dir, id), 0700); err != nil {
 		t.Fatal(err)

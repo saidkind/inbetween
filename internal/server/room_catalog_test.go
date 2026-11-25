@@ -36,7 +36,7 @@ func TestRoomPresenceCountsEachAccountOnce(t *testing.T) {
 func TestRoomCatalogSeparatesFilmsFromRooms(t *testing.T) {
 	dir := t.TempDir()
 	db, _ := testAccounts(t, dir)
-	l := library{dir}
+	l := library{dir: dir}
 	addMovie := func(id string) {
 		t.Helper()
 		path := filepath.Join(dir, id)
@@ -136,7 +136,7 @@ func TestMigrateImportedRoomNamesAfterFilmChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		s, err := openScreenings(db, library{dir})
+		s, err := openScreenings(db, library{dir: dir})
 		if err != nil {
 			t.Fatal(err)
 		}

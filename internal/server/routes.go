@@ -9,14 +9,22 @@ import (
 
 	"inbetween/internal/auth"
 	"inbetween/internal/httpx"
+	"inbetween/internal/settings"
 )
 
 func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.Handler, error) {
-	l := library{dir: dataDir}
+	store, err := settings.Open(db)
+	if err != nil {
+		return nil, err
+	}
+	l := library{dir: dataDir, settings: store}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/movies", l.list)
 	mux.HandleFunc("POST /api/movies", l.upload)
 	mux.HandleFunc("GET /api/movies/{id}/{kind}", l.media)
+	settingsAPI := serverSettings{store: store}
+	mux.HandleFunc("GET /api/settings", settingsAPI.read)
+	mux.HandleFunc("PUT /api/admin/settings", auth.RequireAdmin(settingsAPI.update))
 	rooms, err := openScreenings(db, l)
 	if err != nil {
 		return nil, err

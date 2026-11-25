@@ -28,7 +28,13 @@ func (l library) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (l library) upload(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, media.MaxVideoBytes+media.MaxPGSBytes+(128<<10))
+	limit, err := l.settings.MaxUploadBytes()
+	if err != nil {
+		httpx.Failure(w, err)
+		return
+	}
+	// The body also carries at most one subtitle file and the multipart framing.
+	r.Body = http.MaxBytesReader(w, r.Body, limit+media.MaxPGSBytes+(128<<10))
 	reader, err := r.MultipartReader()
 	if err != nil {
 		httpx.Failure(w, httpx.InputError("请使用表单上传电影，可附带一份字幕。"))
@@ -48,17 +54,18 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			var tooLarge *http.MaxBytesError
-			if !errors.As(err, &tooLarge) {
-				err = httpx.InputError("上传中断，请重新上传。")
+			if errors.As(err, &tooLarge) {
+				httpx.Error(w, http.StatusRequestEntityTooLarge, uploadLimitNote(limit))
+				return
 			}
-			httpx.Failure(w, err)
+			httpx.Failure(w, httpx.InputError("上传中断，请重新上传。"))
 			return
 		}
 		name := filepath.Base(strings.ReplaceAll(part.FileName(), "\\", "/"))
 		switch {
 		case part.FormName() == "video" && m.VideoName == "" && name != ".":
 			m.VideoName = name
-			err = media.SaveMovie(filepath.Join(stage, "source"), name, part)
+			err = media.SaveMovie(filepath.Join(stage, "source"), name, part, limit)
 		case part.FormName() == "subtitle" && m.SubtitleName == "" && name != ".":
 			m.SubtitleName = name
 			m.SubtitleKind = formats.Subtitle(name)
@@ -67,6 +74,11 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 			err = httpx.InputError("每次可上传一部电影和最多一份字幕。")
 		}
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) && tooLarge.Limit == limit {
+				httpx.Error(w, http.StatusRequestEntityTooLarge, uploadLimitNote(limit))
+				return
+			}
 			httpx.Failure(w, err)
 			return
 		}

@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useAudioDevices } from './useAudioDevices.js'
-import { createMeter, speaking, playFrame } from './audio.js'
+import { createMeter, speaking, playFrame, DEAD_LEVEL } from './audio.js'
 import captureURL from './voice-capture.js?url&no-inline'
 
 export function useVoiceSession(base, getPlayer) {
@@ -10,12 +10,22 @@ export function useVoiceSession(base, getPlayer) {
   const peer = ref(null)
   const selfSpeaking = ref(false)
   const peerSpeaking = ref(false)
+  const level = ref(0)
+  const micDead = ref(false)
+  const inputLabel = ref('')
+  const trackMuted = ref(false)
+  const recovering = ref(false)
   const volume = ref(100)
   const error = ref('')
   const interrupted = ref(false)
   let call = null
   const voiceSink = shallowRef(null)
-  const devices = useAudioDevices(getPlayer, voiceSink, id => call && attachMicrophone(call, id))
+  const devices = useAudioDevices(getPlayer, voiceSink, id => {
+    if (!call) return
+    // A new device deserves its own automatic recovery attempt.
+    call.retried = false
+    return attachMicrophone(call, id)
+  })
   const { inputId, inputBusy, canOutput, refresh, routeOutput } = devices
   const inRoom = computed(() => ['waiting', 'connected', 'peer-muted'].includes(state.value))
 
@@ -92,6 +102,11 @@ export function useVoiceSession(base, getPlayer) {
     }
     self.value = peer.value = null
     selfSpeaking.value = peerSpeaking.value = false
+    level.value = 0
+    micDead.value = false
+    inputLabel.value = ''
+    trackMuted.value = false
+    recovering.value = false
     state.value = 'idle'
     muted.value = false
     interrupted.value = false
@@ -143,10 +158,18 @@ export function useVoiceSession(base, getPlayer) {
     }
   }
 
-  async function attachMicrophone(session, id) {
+  // Browsers add echo cancellation, noise suppression and gain control by
+  // default. Some drivers return a silent stream with them on, so a silent
+  // microphone is retried once without them before blaming the device.
+  function audioConstraints(id, plain) {
+    if (plain) return id ? { deviceId: { exact: id } } : true
     const audio = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     if (id) audio.deviceId = { exact: id }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio })
+    return audio
+  }
+
+  async function attachMicrophone(session, id, { plain = false } = {}) {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints(id, plain) })
     if (call !== session) {
       stream.getTracks().forEach(t => t.stop())
       return
@@ -160,13 +183,36 @@ export function useVoiceSession(base, getPlayer) {
       session.stream?.getTracks().forEach(t => t.stop())
       session.source = source
       session.stream = stream
+      inputLabel.value = track.label || ''
+      trackMuted.value = track.muted
+      track.onmute = () => { if (call === session && session.stream === stream) trackMuted.value = true }
+      track.onunmute = () => { if (call === session && session.stream === stream) trackMuted.value = false }
       track.onended = () => {
         if (call === session && session.stream === stream) leave('麦克风连接已中断，请选择设备后重新加入。')
       }
+      session.silentAt = 0
+      session.heardSound = false
       refresh()
     } catch (e) {
       stream.getTracks().forEach(t => t.stop())
       throw e
+    }
+  }
+
+  // Re-open the microphone; used both automatically and by the retry button.
+  async function retryMicrophone(plain = true) {
+    const session = call
+    if (!session?.context || recovering.value) return
+    // One automatic attempt per stream: a retry loop would restart the silence
+    // timer forever and hide the warning.
+    session.retried = true
+    recovering.value = true
+    try {
+      await attachMicrophone(session, inputId.value, { plain })
+    } catch {
+      // Keep the working stream and let the warning explain the situation.
+    } finally {
+      recovering.value = false
     }
   }
 
@@ -215,7 +261,32 @@ export function useVoiceSession(base, getPlayer) {
       session.meterTimer = setInterval(() => {
         const now = performance.now()
         const running = ctx.state === 'running'
-        selfSpeaking.value = speaking(session.selfMeter, running && inRoom.value && !muted.value, now)
+        const listening = running && inRoom.value && !muted.value
+        selfSpeaking.value = speaking(session.selfMeter, listening, now)
+        level.value = session.selfMeter.level
+        // An unmuted microphone that stays silent usually means the wrong input
+        // device, a muted headset or a revoked permission, so say so instead of
+        // showing "未说话" forever.
+        // The platform reports a muted microphone through the track itself, so
+        // read it every tick instead of trusting events alone: unmuting the
+        // headset then clears the warning without rejoining.
+        const track = session.stream?.getAudioTracks()[0]
+        if (track) trackMuted.value = track.muted
+        if (listening && level.value < DEAD_LEVEL) {
+          if (!session.silentAt) session.silentAt = now
+          const silentFor = now - session.silentAt
+          // Only a microphone that never delivered anything is broken: a normal
+          // pause in speech must not raise a warning or re-open the device.
+          micDead.value = !session.heardSound && silentFor > 4000
+          if (silentFor > 1200 && !session.retried && !session.heardSound) {
+            session.retried = true
+            retryMicrophone()
+          }
+        } else {
+          if (level.value >= DEAD_LEVEL) session.heardSound = true
+          session.silentAt = 0
+          micDead.value = false
+        }
         peerSpeaking.value = speaking(session.peerMeter, running && peer.value && !peer.value.muted, now)
       }, 65)
       // The worklet emits frames through its port and renders silence locally.
@@ -244,6 +315,6 @@ export function useVoiceSession(base, getPlayer) {
   })
 
   function resume() { return call?.context.resume() }
-  return { state, muted, self, peer, selfSpeaking, peerSpeaking, volume, error, interrupted, inRoom,
-    devices, join, exitRoom, resume, toggleMic, adjustVolume, saveVolume }
+  return { state, muted, self, peer, selfSpeaking, peerSpeaking, level, micDead, inputLabel, trackMuted, recovering, volume, error, interrupted, inRoom,
+    devices, join, exitRoom, resume, toggleMic, adjustVolume, saveVolume, retryMicrophone }
 }

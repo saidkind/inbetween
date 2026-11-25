@@ -13,9 +13,8 @@ import (
 )
 
 const (
-	MaxVideoBytes = 8 << 30
-	maxSubtitle   = 16 << 20
-	MaxPGSBytes   = 128 << 20
+	maxSubtitle = 16 << 20
+	MaxPGSBytes = 128 << 20
 )
 
 func copyUpload(path string, src io.Reader, limit int64) error {
@@ -39,7 +38,9 @@ func copyUpload(path string, src io.Reader, limit int64) error {
 
 const incompleteMedia = "电影文件缺少或损坏了部分数据。请等待下载或复制完成后，重新选择电影文件。"
 
-func SaveMovie(path, name string, src io.Reader) error {
+// SaveMovie stores one uploaded movie file. The size limit comes from the
+// administrator's setting, so callers pass it in.
+func SaveMovie(path, name string, src io.Reader, limit int64) error {
 	demux := formats.Video(name)
 	if demux == "" {
 		return httpx.InputError("不支持此电影格式，请查看上传区的格式列表。")
@@ -55,5 +56,5 @@ func SaveMovie(path, name string, src io.Reader) error {
 		}
 		src = r
 	}
-	return copyUpload(path, src, MaxVideoBytes)
+	return copyUpload(path, src, limit)
 }

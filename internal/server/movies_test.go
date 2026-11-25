@@ -27,7 +27,7 @@ func TestOldWebMRoomStillStreams(t *testing.T) {
 	r.SetPathValue("kind", "video")
 	r.Header.Set("Range", "bytes=0-2")
 	w := httptest.NewRecorder()
-	library{dir}.media(w, r)
+	library{dir: dir}.media(w, r)
 	if w.Code != 206 || w.Header().Get("Content-Type") != "video/webm" || w.Body.String() != "old" {
 		t.Fatalf("old room range response: %d, %v, %s", w.Code, w.Header(), w.Body)
 	}
@@ -55,7 +55,7 @@ func TestDamagedClusterDoesNotPublishRoom(t *testing.T) {
 	}
 	// Keep the EBML header and original file size, as with a partial download.
 	clear(data[last : last+12])
-	l := library{t.TempDir()}
+	l := testLibrary(t, t.TempDir())
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	video, _ := form.CreateFormFile("video", "clip.mkv")
@@ -73,8 +73,34 @@ func TestDamagedClusterDoesNotPublishRoom(t *testing.T) {
 	}
 }
 
+// fixedLimit stands in for the administrator's setting so the test can upload
+// a few KiB instead of GiB.
+type fixedLimit int64
+
+func (f fixedLimit) MaxUploadBytes() (int64, error) { return int64(f), nil }
+
+func TestUploadRejectsMovieOverConfiguredLimit(t *testing.T) {
+	dir := t.TempDir()
+	l := library{dir: dir, settings: fixedLimit(1024)}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	video, _ := form.CreateFormFile("video", "clip.mp4")
+	video.Write(bytes.Repeat([]byte("x"), 4096))
+	form.Close()
+	req := httptest.NewRequest("POST", "/api/movies", &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	rec := httptest.NewRecorder()
+	l.upload(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "1 KiB") {
+		t.Fatalf("oversized upload returned %d, %s", rec.Code, rec.Body)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("oversized upload left files: %v, %v", files, err)
+	}
+}
+
 func TestFailedPairLeavesLibraryEmpty(t *testing.T) {
-	l := library{t.TempDir()}
+	l := testLibrary(t, t.TempDir())
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	video, _ := form.CreateFormFile("video", "clip.mp4")

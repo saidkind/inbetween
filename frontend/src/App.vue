@@ -6,6 +6,7 @@ import CreateRoom from './rooms/CreateRoom.vue'
 import { useLibrary } from './library/useLibrary.js'
 import Room from './rooms/Room.vue'
 import Users from './account/Users.vue'
+import ServerSettings from './settings/ServerSettings.vue'
 import PasswordForm from './account/PasswordForm.vue'
 import Lobby from './rooms/Lobby.vue'
 import MovieLibrary from './library/MovieLibrary.vue'
@@ -19,6 +20,7 @@ const roomId = computed(() => /^#room\/([a-f0-9]{32})$/.exec(hash.value)?.[1])
 const page = computed(() => {
   if (roomId.value) return 'room'
   if (hash.value === '#users' && canManage.value) return 'users'
+  if (hash.value === '#settings' && canManage.value) return 'settings'
   if (hash.value === '#account') return 'account'
   if (hash.value === '#library') return 'library'
   if (hash.value === '#new') return 'new'
@@ -73,6 +75,7 @@ onBeforeUnmount(() => {
     <p v-if="removedRoom && page === 'lobby'" role="status">{{ removedRoom }}</p>
     <Lobby v-if="page === 'lobby'" :can-manage="canManage" :username="user.username"/>
     <Users v-else-if="page === 'users'" :super-admin="user.role === 'admin'"/>
+    <ServerSettings v-else-if="page === 'settings'"/>
     <template v-else-if="page === 'account'">
       <div class="page-heading"><h1>修改密码</h1><p>当前账号 · {{ user.username }}</p></div>
       <PasswordForm class="panel room-form"/>
