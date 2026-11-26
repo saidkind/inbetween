@@ -1,7 +1,7 @@
 <script setup>
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
@@ -88,6 +88,25 @@ const { size: subtitleSize } = useSubtitleSize(player)
 const screen = ref(null)
 const expanded = ref(false)
 const muted = ref(false)
+// In fullscreen the controls float over the picture and step aside while the
+// film plays undisturbed.
+const elementFullscreen = ref(false)
+const controlsIdle = ref(false)
+let idleTimer = null
+const fullscreen = computed(() => expanded.value || elementFullscreen.value)
+
+function controlsActivity() {
+  controlsIdle.value = false
+  clearTimeout(idleTimer)
+  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value) {
+    idleTimer = setTimeout(() => { controlsIdle.value = true }, 3000)
+  }
+}
+function syncFullscreen() {
+  elementFullscreen.value = document.fullscreenElement === screen.value
+  controlsActivity()
+}
+watch([fullscreen, playing, blocked], controlsActivity)
 
 function clock(t) {
   const n = Math.floor(Number.isFinite(t) ? Math.max(0, t) : 0)
@@ -112,9 +131,17 @@ async function fullScreen() {
 }
 function keydown(e) {
   if (e.key === 'Escape') expanded.value = false
+  controlsActivity()
 }
-onMounted(() => window.addEventListener('keydown', keydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
+onMounted(() => {
+  window.addEventListener('keydown', keydown)
+  document.addEventListener('fullscreenchange', syncFullscreen)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', keydown)
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+  clearTimeout(idleTimer)
+})
 </script>
 
 <template>
@@ -139,7 +166,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
     <MovieUpload @start="startUpload" @uploaded="uploaded" @subtitled="emit('updated-movie', $event)" @complete="finishUpload"/>
   </section>
   <div class="room-layout">
-    <section v-if="movie" ref="screen" class="screen" :class="{ expanded }">
+    <section v-if="movie" ref="screen" class="screen" :class="{ expanded, 'controls-idle': fullscreen && controlsIdle }"
+      @pointermove="controlsActivity" @pointerdown="controlsActivity" @touchstart.passive="controlsActivity">
       <div class="screen-image">
         <video :key="movie.id" ref="player" :muted="muted" :src="movieBase + '/video'" playsinline preload="auto" disablepictureinpicture
           @loadedmetadata="metadata" @canplay="align()" @timeupdate="elapsed = $event.target.currentTime"
