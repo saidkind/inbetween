@@ -38,7 +38,9 @@ func (a *Service) session(r *http.Request) (sessionInfo, error) {
 	}
 	s.hash = sha256.Sum256(token)
 	var expires int64
-	err = a.db.QueryRowContext(r.Context(), `SELECT u.id,u.username,u.role,s.expires FROM sessions s JOIN account_access u ON u.id=s.user_id WHERE token_hash=? AND expires>? AND u.id NOT IN (SELECT user_id FROM disabled_users)`, s.hash[:], time.Now().Unix()).Scan(&s.User.ID, &s.User.Username, &s.User.Role, &expires)
+	err = a.db.QueryRowContext(r.Context(), `SELECT u.id,u.username,u.role,s.expires,COALESCE(p.nickname,''),COALESCE(p.avatar_url,'')
+        FROM sessions s JOIN account_access u ON u.id=s.user_id LEFT JOIN user_profiles p ON p.user_id=u.id
+        WHERE token_hash=? AND expires>? AND u.id NOT IN (SELECT user_id FROM disabled_users)`, s.hash[:], time.Now().Unix()).Scan(&s.User.ID, &s.User.Username, &s.User.Role, &expires, &s.User.Nickname, &s.User.AvatarURL)
 	s.expires = time.Unix(expires, 0)
 	return s, err
 }

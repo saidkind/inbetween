@@ -17,7 +17,13 @@ import (
 	"inbetween/internal/httpx"
 )
 
+type Profile struct {
+	Nickname  string `json:"nickname"`
+	AvatarURL string `json:"avatarUrl"`
+}
+
 type User struct {
+	Profile
 	ID       int64  `json:"id"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
@@ -49,7 +55,11 @@ func New(db *sql.DB) (*Service, error) {
 		id INTEGER PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE UNIQUE,
 		password_hash BLOB NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','user'))
 	);
-	CREATE TABLE IF NOT EXISTS sessions (
+	CREATE TABLE IF NOT EXISTS user_profiles (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        nickname TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT '', avatar BLOB
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
 		token_hash BLOB PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 		expires INTEGER NOT NULL
 	);

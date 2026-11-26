@@ -225,3 +225,59 @@ func TestRoomChatStream(t *testing.T) {
 		t.Fatal("no live message on the stream")
 	}
 }
+
+func TestChatReconnectReconcilesRetainedHistory(t *testing.T) {
+	f := newChatFixture(t)
+	tx, err := f.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := 1; i <= 210; i++ {
+		if _, err := tx.Exec("INSERT INTO room_messages(id,room_id,user_id,username,body,created_at) VALUES(?,?,1,'viewer','消息',0)", i, f.roomID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM room_messages WHERE id=2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/api/rooms/"+f.roomID+"/chat?history=sync", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(f.viewer)
+	req.Header.Set("Last-Event-ID", "3")
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	scanner := bufio.NewScanner(res.Body)
+	for _, want := range []string{"event: history", "id: 210"} {
+		if !scanner.Scan() || scanner.Text() != want {
+			t.Fatalf("expected %q, got %q", want, scanner.Text())
+		}
+	}
+	if !scanner.Scan() {
+		t.Fatal("missing history frame")
+	}
+	var batch chatHistory
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.IDs) != 209 || batch.IDs[0] != 1 || batch.IDs[1] != 3 || len(batch.Messages) != 207 {
+		t.Fatalf("retained IDs or backlog after deletion incorrect: %v, %d messages", batch.IDs, len(batch.Messages))
+	}
+	for i, m := range batch.Messages {
+		if m.ID != int64(i+4) {
+			t.Fatalf("gap at %d: got message %d", i, m.ID)
+		}
+	}
+}

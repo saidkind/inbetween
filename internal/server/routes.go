@@ -50,6 +50,8 @@ func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.H
 	mux.HandleFunc("POST /api/movies/{id}/control", rooms.control)
 	mux.HandleFunc("POST /api/movies/{id}/subtitles", rooms.addSubtitle)
 	mux.HandleFunc("GET /api/connection", connection)
+	mux.HandleFunc("PUT /api/auth/profile", rooms.updateProfile)
+	mux.HandleFunc("GET /api/users/{id}/avatar/{hash}", rooms.avatar)
 	accounts.RegisterRoutes(mux)
 	mux.Handle("GET /assets/", http.FileServer(http.Dir(web)))
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, filepath.Join(web, "index.html")) })

@@ -9,14 +9,14 @@ async function start() {
     if (response.status === 401) return
     if (!response.ok) throw new Error()
     const user = shallowReactive(await response.json())
-    createApp(App, { user }).mount('#app')
+    createApp(App, { user, onProfileSaved: profile => Object.assign(user, profile) }).mount('#app')
     window.addEventListener('focus', async () => {
       try {
         const current = await checkSession()
         if (!current.ok) return
         const fresh = await current.json()
         if (fresh.id !== user.id) location.reload()
-        else user.role = fresh.role
+        else Object.assign(user, fresh)
       } catch { /* The next focus or page load retries. */ }
     })
     setTimeout(() => location.reload(), Math.max(100, user.expires * 1000 - Date.now() + 100))

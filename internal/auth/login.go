@@ -62,7 +62,9 @@ func (a *Service) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	var u User
 	var hash []byte
-	err := a.db.QueryRowContext(r.Context(), "SELECT id,username,role,password_hash FROM account_access WHERE username=? AND id NOT IN (SELECT user_id FROM disabled_users)", strings.TrimSpace(c.Username)).Scan(&u.ID, &u.Username, &u.Role, &hash)
+	err := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.username,u.role,u.password_hash,COALESCE(p.nickname,''),COALESCE(p.avatar_url,'')
+        FROM account_access u LEFT JOIN user_profiles p ON p.user_id=u.id
+        WHERE u.username=? AND u.id NOT IN (SELECT user_id FROM disabled_users)`, strings.TrimSpace(c.Username)).Scan(&u.ID, &u.Username, &u.Role, &hash, &u.Nickname, &u.AvatarURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		hash = a.dummyHash
 	} else if err != nil {

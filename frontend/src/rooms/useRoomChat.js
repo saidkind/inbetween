@@ -1,64 +1,76 @@
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { apiFetch } from '../shared/session.js'
 
-// One SSE connection per room drives every place the conversation is shown.
-export function useRoomChat(base, roomId, attending = () => true) {
-  const messages = ref([])
-  const unread = ref(0)
+export function useRoomChat(base, username, onIncoming) {
+  const messages = shallowRef([])
+  const draft = ref('')
   const sending = ref(false)
   const error = ref('')
   const closed = ref(false)
-  let source = null
-
-  function add(message) {
-    if (messages.value.some(item => item.id === message.id)) return
-    messages.value = [...messages.value, message]
-    if (!attending()) unread.value++
-  }
+  const lastRead = ref(0)
+  const unread = computed(() => messages.value.filter(m => m.id > lastRead.value && m.username !== username))
+  let initialized = false
+  let source
 
   function markRead() {
-    unread.value = 0
+    lastRead.value = Math.max(lastRead.value, messages.value.at(-1)?.id || 0)
+  }
+  function removed(id) {
+    messages.value = messages.value.filter(m => m.id !== id)
+  }
+  function history(event) {
+    const batch = JSON.parse(event.data)
+    const byId = new Map(messages.value.map(message => [message.id, message]))
+    for (const message of batch.messages) {
+      byId.set(message.id, message)
+    }
+    messages.value = batch.ids.map(id => byId.get(id)).filter(Boolean).map(message => {
+      const profile = batch.profiles?.[message.userId]
+      return profile ? { ...message, ...profile } : message
+    })
+    if (!initialized) markRead()
+    initialized = true
+  }
+  function receive(event) {
+    const message = JSON.parse(event.data)
+    if (message.id <= (messages.value.at(-1)?.id || 0)) return
+    messages.value = [...messages.value.slice(-499), message]
+    if (message.username !== username) onIncoming(message)
   }
 
-  async function send(text) {
-    const body = String(text).trim()
-    if (!body || sending.value) return false
+  async function send() {
+    const text = draft.value
+    if (!text.trim() || sending.value || closed.value) return
     sending.value = true
     error.value = ''
     try {
       const response = await apiFetch(base + '/messages', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: text.trim() }),
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error)
-      add(data)
-      return true
+      if (!response.ok) throw new Error((await response.json()).error)
+      if (draft.value === text) draft.value = ''
+      // The stream delivers our messages in the same order as everyone else's.
     } catch (e) {
       error.value = e instanceof TypeError ? '连接失败，请稍后重试。' : e.message
-      return false
     } finally {
       sending.value = false
     }
   }
 
-  // EventSource reconnects on its own and resumes from Last-Event-ID, so the
-  // server only has to send what the page missed.
-  source = new EventSource(base + '/chat')
-  source.onmessage = event => {
-    try { add(JSON.parse(event.data)) } catch { /* A malformed frame is skipped. */ }
-  }
-  source.addEventListener('removed', event => {
-    try {
-      const { id } = JSON.parse(event.data)
-      messages.value = messages.value.filter(item => item.id !== id)
-    } catch { /* A malformed frame is skipped. */ }
+  onMounted(() => {
+    source = new EventSource(base + '/chat?history=sync')
+    source.addEventListener('history', history)
+    source.onmessage = receive
+    source.addEventListener('profile', event => {
+      const profile = JSON.parse(event.data)
+      messages.value = messages.value.map(message => message.userId === profile.userId ? { ...message, ...profile } : message)
+    })
+    source.addEventListener('removed', event => removed(JSON.parse(event.data).id))
+    source.addEventListener('deleted', () => {
+      closed.value = true
+      source.close()
+    })
   })
-  source.addEventListener('deleted', () => {
-    closed.value = true
-    source.close()
-  })
-  // A browser that suspends EventSource leaves closed=false; reopening is automatic.
   onBeforeUnmount(() => source?.close())
-
-  return { messages, unread, sending, error, closed, send, markRead }
+  return { messages, unread, draft, sending, error, closed, send, removed, markRead }
 }

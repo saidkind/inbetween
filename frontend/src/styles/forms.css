@@ -105,7 +105,7 @@ select > button { display: none; }
 .account-form .error { margin: 0; }
 .room-form { max-width: 620px; }
 .catalog-link { padding: 8px 0; background: none; color: var(--accent); border: 0; font-size: 14px; text-decoration: underline; text-underline-offset: 4px; }
-.page-account { max-width: 700px; }
+.page-account, .page-profile { max-width: 700px; }
 .user-workbench { grid-template-columns: minmax(250px, .8fr) minmax(0, 1.2fr); }
 .user-list { list-style: none; margin: 0; padding: 0; }
 .user-list li { padding: 12px 0; border-bottom: 1px solid var(--line); }

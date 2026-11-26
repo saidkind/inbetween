@@ -245,7 +245,8 @@ func (a *Service) users(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 201, u)
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), "SELECT id,username,role,id IN (SELECT user_id FROM disabled_users) FROM account_access ORDER BY id")
+	rows, err := a.db.QueryContext(r.Context(), `SELECT u.id,u.username,u.role,u.id IN (SELECT user_id FROM disabled_users),COALESCE(p.nickname,''),COALESCE(p.avatar_url,'')
+        FROM account_access u LEFT JOIN user_profiles p ON p.user_id=u.id ORDER BY u.id`)
 	if err != nil {
 		httpx.Failure(w, err)
 		return
@@ -254,7 +255,7 @@ func (a *Service) users(w http.ResponseWriter, r *http.Request) {
 	list := []User{}
 	for rows.Next() {
 		var u User
-		if err = rows.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled); err != nil {
+		if err = rows.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.Nickname, &u.AvatarURL); err != nil {
 			httpx.Failure(w, err)
 			return
 		}

@@ -18,8 +18,10 @@ export function useSubtitleSize(video) {
   let observer = null
 
   function update() {
-    const height = video.value?.clientHeight || 0
-    rule.textContent = cueRule(height, size.value)
+    const element = video.value
+    // Keep the cue rule with the video when the player changes documents.
+    if (element?.parentElement && rule.parentNode !== element.parentElement) element.parentElement.append(rule)
+    rule.textContent = cueRule(element?.clientHeight || 0, size.value)
   }
 
   watch(size, value => {
@@ -35,7 +37,6 @@ export function useSubtitleSize(video) {
   })
 
   onMounted(() => {
-    document.head.append(rule)
     observer = new ResizeObserver(update)
     if (video.value) observer.observe(video.value)
     update()

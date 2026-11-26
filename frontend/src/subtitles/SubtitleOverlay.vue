@@ -25,6 +25,20 @@ onMounted(async () => {
       if (!response.ok) throw new Error('subtitle unavailable')
       const script = await response.text()
       if (abort.signal.aborted) return
+      // ASS.js normally installs its global style in the opener. A track can
+      // also be enabled for the first time after the player has moved to PiP.
+      const targetDoc = container.value.ownerDocument
+      if (targetDoc !== document && !targetDoc.getElementById('ASS-global-style')) {
+        const { default: css } = await import('assjs/src/global.css?inline')
+        if (abort.signal.aborted) return
+        for (const doc of [document, container.value.ownerDocument]) {
+          if (doc.getElementById('ASS-global-style')) continue
+          const style = doc.createElement('style')
+          style.id = 'ASS-global-style'
+          style.textContent = css
+          doc.head.append(style)
+        }
+      }
       styled = new ASS(script, props.video, { container: container.value })
       // A track added mid-film missed the playing event that starts ASS.js's frame loop.
       if (!props.video.paused) props.video.dispatchEvent(new Event('playing'))

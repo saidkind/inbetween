@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { Projector, Library, ChevronDown, UsersRound, KeyRound, LogOut, Settings } from 'lucide-vue-next'
+import { Projector, Library, ChevronDown, UsersRound, UserRound, KeyRound, LogOut, Settings } from 'lucide-vue-next'
+import UserAvatar from './UserAvatar.vue'
 import Brand from './Brand.vue'
 import { apiFetch, endSession } from './session.js'
 
@@ -48,8 +49,9 @@ onBeforeUnmount(() => {
       <a href="#library" :aria-current="page === 'library' ? 'page' : null"><Library :size="17"/>片库</a>
     </nav>
     <details ref="accountMenu" class="account-menu">
-      <summary :aria-label="'账号菜单，' + user.username"><span class="avatar">{{ Array.from(user.username)[0]?.toUpperCase() }}</span><span class="nav-username">{{ user.username }}</span><ChevronDown :size="14" aria-hidden="true"/></summary>
+      <summary :aria-label="'账号菜单，' + (user.nickname || user.username)"><UserAvatar :src="user.avatarUrl" :name="user.nickname || user.username"/><span class="nav-username">{{ user.nickname || user.username }}</span><ChevronDown :size="14" aria-hidden="true"/></summary>
       <div class="account-popover">
+        <a href="#profile" @click="closeMenu"><UserRound :size="16"/>个人资料</a>
         <a href="#account" @click="closeMenu"><KeyRound :size="16"/>修改密码</a>
         <a v-if="canManage" href="#users" @click="closeMenu"><UsersRound :size="16"/>用户管理</a>
         <a v-if="canManage" href="#settings" @click="closeMenu"><Settings :size="16"/>服务器设置</a>

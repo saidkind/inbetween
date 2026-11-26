@@ -51,20 +51,37 @@
    title bar. The picture keeps its 16:9 shape at the smaller width. */
 .screen.floating { position: fixed; z-index: 30; border-radius: 6px; box-shadow: 0 14px 40px #000b, 0 0 0 1px #72735f; }
 .screen.floating .screen-image { aspect-ratio: 16/9; }
-.screen.floating .controls { gap: 4px; padding: 2px 6px; }
+.screen.floating .controls { gap: 4px; padding: 2px 30px 2px 6px; }
 .screen.floating .controls button { width: 30px; height: 32px; }
 .float-bar { display: none; }
 .screen.floating .float-bar {
-  display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px;
+  display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 34px;
   background: #202823; border-bottom: 1px solid #464d41;
   cursor: grab; touch-action: none; user-select: none;
 }
 .screen.floating .float-bar:active { cursor: grabbing; }
-.float-grip { flex: none; width: 14px; height: 2px; border-block: 1px solid #7f8a78; }
+.float-resize {
+  position: absolute; z-index: 1; display: grid; place-items: center; width: 30px; height: 32px;
+  color: #c7b48c; cursor: nwse-resize; touch-action: none; user-select: none;
+}
+.float-resize::before {
+  content: ''; width: 13px; height: 13px; clip-path: polygon(0 100%, 100% 0, 100% 100%);
+  background: repeating-linear-gradient(135deg, transparent 0 2px, currentColor 2px 3.5px);
+}
+.float-resize-nw { top: 0; left: 0; }
+.float-resize-nw::before { transform: rotate(180deg); }
+.float-resize-se { bottom: 0; right: 0; }
+.float-resize:hover, .float-resize:focus-visible { color: #ffe3a8; background: #f6ecd519; }
+.float-resize:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 .float-bar strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #e0d5bd; }
 .float-bar button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; background: none; color: var(--ink); }
 .float-bar button:hover { color: var(--accent); }
 .float-slot { min-height: 200px; }
+body.pip-room { min-width: 0; overflow: hidden; background: #090b0a; }
+.pip-room .screen { display: flex; flex-direction: column; height: 100dvh; border-radius: 0; }
+.pip-room .screen-image { flex: 1; min-height: 0; aspect-ratio: auto; }
+.pip-room .controls { flex: none; gap: 4px; padding: 2px 6px; }
+.pip-room .controls button { width: 30px; height: 32px; }
 .empty-screen { min-height: 270px; display: grid; align-content: center; justify-items: center; gap: 14px; background: var(--grain) #27332d; background-blend-mode: soft-light; outline: 3px double #717361; outline-offset: -9px; }
 .empty-screen > svg { color: var(--accent); }
 .room-sidebar { display: grid; gap: 14px; min-width: 0; }

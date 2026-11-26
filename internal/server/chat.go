@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,7 @@ const (
 )
 
 type chatMessage struct {
+	auth.Profile
 	ID        int64     `json:"id"`
 	UserID    int64     `json:"userId"`
 	Username  string    `json:"username"`
@@ -32,9 +34,16 @@ type chatMessage struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+type chatHistory struct {
+	Profiles map[int64]auth.Profile `json:"profiles,omitempty"`
+	IDs      []int64                `json:"ids"`
+	Messages []chatMessage          `json:"messages"`
+}
+
 // chatEvent is one thing that happened to a room's conversation: a new message,
 // a deletion, or the room itself going away.
 type chatEvent struct {
+	author  *chatAuthor
 	message *chatMessage
 	removed int64
 	deleted bool
@@ -54,14 +63,13 @@ func (rm *room) chatNotify(event chatEvent) {
 }
 
 func loadMessages(ctx context.Context, db *sql.DB, roomID string, since int64, limit int) ([]chatMessage, error) {
-	if limit <= 0 || limit > 200 {
-		limit = chatPage
-	}
-	query := "SELECT id,user_id,username,body,created_at FROM room_messages WHERE room_id=? AND id>? ORDER BY id LIMIT ?"
+	const fields = `SELECT m.id,m.user_id,m.username,m.body,m.created_at,COALESCE(p.nickname,''),COALESCE(p.avatar_url,'')
+        FROM room_messages m LEFT JOIN user_profiles p ON p.user_id=m.user_id WHERE m.room_id=?`
+	query := fields + " AND m.id>? ORDER BY m.id LIMIT ?"
 	args := []any{roomID, since, limit}
 	if since == 0 {
 		// The first page shows the newest messages, oldest first.
-		query = "SELECT id,user_id,username,body,created_at FROM room_messages WHERE room_id=? ORDER BY id DESC LIMIT ?"
+		query = fields + " ORDER BY m.id DESC LIMIT ?"
 		args = []any{roomID, limit}
 	}
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -73,7 +81,7 @@ func loadMessages(ctx context.Context, db *sql.DB, roomID string, since int64, l
 	for rows.Next() {
 		var m chatMessage
 		var ms int64
-		if err := rows.Scan(&m.ID, &m.UserID, &m.Username, &m.Body, &ms); err != nil {
+		if err := rows.Scan(&m.ID, &m.UserID, &m.Username, &m.Body, &ms, &m.Nickname, &m.AvatarURL); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = time.UnixMilli(ms).UTC()
@@ -128,6 +136,9 @@ func (s *screenings) listMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 200 {
+		limit = chatPage
+	}
 	messages, err := loadMessages(r.Context(), s.db, rm.id, since, limit)
 	if err != nil {
 		httpx.Failure(w, err)
@@ -164,8 +175,21 @@ func (s *screenings) postMessage(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusTooManyRequests, "发送太快了，请稍后再试。")
 		return
 	}
+	// Commit and notify in the same room order used by the stream snapshot.
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if rm.deleted {
+		http.NotFound(w, r)
+		return
+	}
 	now := time.Now().UTC()
-	result, err := s.db.ExecContext(r.Context(),
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		httpx.Failure(w, err)
+		return
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(r.Context(),
 		"INSERT INTO room_messages(room_id,user_id,username,body,created_at) VALUES(?,?,?,?,?)",
 		rm.id, user.ID, user.Username, body, now.UnixMilli())
 	if err != nil {
@@ -177,16 +201,22 @@ func (s *screenings) postMessage(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, err)
 		return
 	}
-	// Keep the newest messages only; the room history is bounded.
-	if _, err := s.db.ExecContext(r.Context(), `DELETE FROM room_messages WHERE room_id=? AND id<=
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM room_messages WHERE room_id=? AND id<=
 		(SELECT id FROM room_messages WHERE room_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)`, rm.id, rm.id, chatKeep); err != nil {
 		httpx.Failure(w, err)
 		return
 	}
 	message := chatMessage{ID: id, UserID: user.ID, Username: user.Username, Body: body, CreatedAt: now}
-	rm.mu.Lock()
+	err = tx.QueryRowContext(r.Context(), "SELECT nickname,avatar_url FROM user_profiles WHERE user_id=?", user.ID).Scan(&message.Nickname, &message.AvatarURL)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpx.Failure(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		httpx.Failure(w, err)
+		return
+	}
 	rm.chatNotify(chatEvent{message: &message})
-	rm.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusCreated, message)
 }
@@ -200,21 +230,10 @@ func (s *screenings) chatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
-	backlog, err := loadMessages(r.Context(), s.db, rm.id, since, 200)
-	if err != nil {
-		httpx.Failure(w, err)
-		return
-	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "private, no-store, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
 	flush := http.NewResponseController(w).Flush
-	for _, message := range backlog {
-		if writeChatMessage(w, message) != nil {
-			return
-		}
-	}
-
 	events := make(chan chatEvent, 32)
 	rm.mu.Lock()
 	if rm.deleted {
@@ -223,15 +242,54 @@ func (s *screenings) chatStream(w http.ResponseWriter, r *http.Request) {
 		flush()
 		return
 	}
+	// No writes can fall between reading the retained history and subscribing.
+	history, err := loadMessages(r.Context(), s.db, rm.id, 0, chatKeep)
+	if err != nil {
+		rm.mu.Unlock()
+		httpx.Failure(w, err)
+		return
+	}
 	rm.chatSubs[events] = struct{}{}
 	rm.mu.Unlock()
 	defer func() {
 		rm.mu.Lock()
-		if _, listening := rm.chatSubs[events]; listening {
-			delete(rm.chatSubs, events)
-		}
+		delete(rm.chatSubs, events)
 		rm.mu.Unlock()
 	}()
+
+	if r.URL.Query().Get("history") == "sync" {
+		// Clients reconcile IDs too: deletions made while offline have no replayable message ID.
+		ids := make([]int64, 0, len(history))
+		profiles := make(map[int64]auth.Profile)
+		cursor := since
+		missing := make([]chatMessage, 0)
+		for _, message := range history {
+			ids = append(ids, message.ID)
+			if message.ID > since {
+				missing = append(missing, message)
+				cursor = message.ID
+			} else {
+				profiles[message.UserID] = message.Profile
+			}
+		}
+		data, err := json.Marshal(chatHistory{IDs: ids, Messages: missing, Profiles: profiles})
+		if err != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(w, "event: history\nid: %d\ndata: %s\n\n", cursor, data); err != nil {
+			return
+		}
+	} else {
+		// Keep the original event format for already-open viewers.
+		if since == 0 && len(history) > 200 {
+			history = history[len(history)-200:]
+		}
+		for _, message := range history {
+			if message.ID > since && writeChatMessage(w, message) != nil {
+				return
+			}
+		}
+	}
 	if flush() != nil {
 		return
 	}
@@ -250,6 +308,9 @@ func (s *screenings) chatStream(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, "event: deleted\ndata: {}\n\n")
 				flush()
 				return
+			case event.author != nil:
+				data, _ := json.Marshal(event.author)
+				fmt.Fprintf(w, "event: profile\ndata: %s\n\n", data)
 			case event.removed != 0:
 				fmt.Fprintf(w, "event: removed\ndata: {\"id\":%d}\n\n", event.removed)
 			case event.message != nil && event.message.ID > since:
@@ -282,6 +343,8 @@ func (s *screenings) deleteMessage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	result, err := s.db.ExecContext(r.Context(), "DELETE FROM room_messages WHERE id=? AND room_id=?", id, rm.id)
 	if err != nil {
 		httpx.Failure(w, err)
@@ -291,8 +354,6 @@ func (s *screenings) deleteMessage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	rm.mu.Lock()
 	rm.chatNotify(chatEvent{removed: id})
-	rm.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
