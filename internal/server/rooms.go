@@ -14,8 +14,10 @@ import (
 type screenings struct {
 	db *sql.DB
 	library
-	mu    sync.Mutex
-	rooms map[string]*room
+	mu       sync.Mutex
+	rooms    map[string]*room
+	chatMu   sync.Mutex
+	chatHits map[string][]time.Time
 }
 
 type room struct {
@@ -31,6 +33,7 @@ type room struct {
 	offset    float64
 	revision  uint64
 	viewers   map[chan struct{}]string
+	chatSubs  map[chan chatEvent]struct{}
 }
 
 type roomPresence struct {

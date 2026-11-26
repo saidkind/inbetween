@@ -109,7 +109,7 @@ func (s *screenings) createRoom(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, err)
 		return
 	}
-	rm := &room{id: hex.EncodeToString(id[:]), name: name, createdAt: time.Now().UTC(), viewers: make(map[chan struct{}]string)}
+	rm := &room{id: hex.EncodeToString(id[:]), name: name, createdAt: time.Now().UTC(), viewers: make(map[chan struct{}]string), chatSubs: make(map[chan chatEvent]struct{})}
 	s.mu.Lock()
 	if form.MovieID != "" {
 		m, err := s.libraryMovie(form.MovieID)

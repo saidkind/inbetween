@@ -2,6 +2,7 @@
 @import '../rooms/lobby.css';
 @import './base.css';
 @import '../rooms/player.css';
+@import '../rooms/chat.css';
 @import '../voice/voice.css';
 @import './forms.css';
 @import './layout.css';

@@ -27,9 +27,14 @@ func (s *screenings) deleteRoom(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, err)
 		return
 	}
+	if _, err := s.db.ExecContext(r.Context(), "DELETE FROM room_messages WHERE room_id=?", id); err != nil {
+		httpx.Failure(w, err)
+		return
+	}
 	delete(s.rooms, id)
 	rm.deleted = true
 	rm.notify()
+	rm.chatNotify(chatEvent{deleted: true})
 	rm.voice.Close()
 	w.WriteHeader(http.StatusNoContent)
 }

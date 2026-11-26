@@ -18,15 +18,42 @@ func initializeRoomCatalog(db *sql.DB, l library) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version >= 1 {
-		return nil
+	if version < 1 {
+		if err := migrateRoomCatalog(tx, l); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version=1"); err != nil {
+			return err
+		}
 	}
+	if version < 2 {
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS room_messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			room_id TEXT NOT NULL,
+			user_id INTEGER NOT NULL,
+			username TEXT NOT NULL,
+			body TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS room_messages_room ON room_messages(room_id, id)"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version=2"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateRoomCatalog(tx *sql.Tx, l library) error {
 	var exists bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='screening_rooms')").Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
-		_, err = tx.Exec("CREATE TABLE screening_rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, movie_id TEXT NOT NULL, created_at INTEGER NOT NULL)")
+		_, err := tx.Exec("CREATE TABLE screening_rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, movie_id TEXT NOT NULL, created_at INTEGER NOT NULL)")
 		if err != nil {
 			return err
 		}
@@ -49,10 +76,7 @@ func initializeRoomCatalog(db *sql.DB, l library) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec("PRAGMA user_version=1"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 func openScreenings(db *sql.DB, l library) (*screenings, error) {
@@ -67,9 +91,9 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	s := &screenings{db: db, library: l, rooms: make(map[string]*room)}
+	s := &screenings{db: db, library: l, rooms: make(map[string]*room), chatHits: make(map[string][]time.Time)}
 	for rows.Next() {
-		rm := &room{viewers: make(map[chan struct{}]string)}
+		rm := &room{viewers: make(map[chan struct{}]string), chatSubs: make(map[chan chatEvent]struct{})}
 		var movieID string
 		var ms int64
 		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms); err != nil {

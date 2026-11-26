@@ -43,6 +43,8 @@ go run .
 
 异地语音使用浏览器信任的 HTTPS 入口，麦克风音频通过同一地址下的 WebSocket 由 Go 服务实时转发，不保存录音。反向代理需支持 WebSocket 升级，本机测试可使用 localhost。
 
+6. 房间右侧还有「聊天室」，消息只属于这个房间，跟着房间一起删除。历史保存在 SQLite 里，每个房间保留最近 500 条，进房即可看到最近的对话。全屏观看时控制条上会出现聊天按钮，点开右侧浮出聊天面板，不用退出全屏；面板关着时新消息会在右下角弹出提示，点一下就能打开。消息通过 SSE 实时推送，断线重连后自动补齐漏掉的内容。每条最多 500 个字符，每人每 10 秒最多发 5 条；管理员可以删除任意一条消息。
+
 如果经常从本机页面发邀请，可在 `frontend/.env.local` 中设置 `VITE_PUBLIC_ORIGIN=https://watch.example.com`，填写自己的对外网址并保留自定义端口。重新运行 `npm --prefix frontend run build` 后，「邀请同看」会使用这个入口。未设置时使用打开房间的网址，从 localhost 打开时会尝试选取局域网地址。
 
 ## 支持的格式
@@ -66,6 +68,7 @@ SRT、VTT 和 SAMI 使用浏览器字幕轨。ASS / SSA 通过独立图层绘制
 | 影片与房间接口、播放同步 | `internal/server/`，从 `routes.go` 查看路由和鉴权入口 |
 | 上传上限等服务器设置 | `internal/settings/`，页面在 `frontend/src/settings/` |
 | 实时语音的双人席位、静音和音频转发 | `internal/voice/` |
+| 房间聊天室、SSE 推送与消息存储 | `internal/server/chat.go`，面板在 `frontend/src/rooms/RoomChat.vue` |
 | 视频转码、字幕解析 | `internal/media/`，前后端共用的文件格式表在 `shared/formats/media-formats.json` |
 | 页面导航、登录和账号管理 | `frontend/src/App.vue`、`frontend/login/`、`frontend/src/account/` |
 | 片库、搜索、上传与选择电影 | `frontend/src/library/` |

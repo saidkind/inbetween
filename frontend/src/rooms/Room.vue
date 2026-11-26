@@ -2,7 +2,7 @@
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
+import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
@@ -10,6 +10,8 @@ import VttTrack from '../subtitles/VttTrack.vue'
 import { useSubtitleSize } from '../subtitles/useSubtitleSize.js'
 import MovieUpload from '../library/MovieUpload.vue'
 import RoomSubtitles from './RoomSubtitles.vue'
+import RoomChat from './RoomChat.vue'
+import { useRoomChat } from './useRoomChat.js'
 import { useRoomPlayback } from './useRoomPlayback.js'
 import { useRoomInvite } from './useRoomInvite.js'
 import VoiceChat from '../voice/VoiceChat.vue'
@@ -98,7 +100,7 @@ const fullscreen = computed(() => expanded.value || elementFullscreen.value)
 function controlsActivity() {
   controlsIdle.value = false
   clearTimeout(idleTimer)
-  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value) {
+  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value) {
     idleTimer = setTimeout(() => { controlsIdle.value = true }, 3000)
   }
 }
@@ -107,6 +109,117 @@ function syncFullscreen() {
   controlsActivity()
 }
 watch([fullscreen, playing, blocked], controlsActivity)
+
+// Chat lives in the sidebar and, in fullscreen, as a panel inside the player so
+// it stays reachable without leaving the film.
+const chatOpen = ref(false)
+const { messages: chatMessages, unread: chatUnread, sending: chatSending, error: chatError,
+  closed: chatClosed, send: sendChat, markRead: markChatRead } =
+  useRoomChat(base, props.room.id, () => !fullscreen.value || chatOpen.value)
+function toggleChat() {
+  chatOpen.value = !chatOpen.value
+  if (chatOpen.value) markChatRead()
+  controlsActivity()
+}
+watch(fullscreen, value => { if (!value) chatOpen.value = false })
+
+// A fullscreen viewer with the panel closed would otherwise miss new messages
+// until the controls come back, so the newest one surfaces as a small notice.
+const chatToast = ref(null)
+let toastTimer = null
+function hideToast() {
+  chatToast.value = null
+  clearTimeout(toastTimer)
+}
+function openChatFromToast() {
+  chatOpen.value = true
+  markChatRead()
+  hideToast()
+}
+watch(() => chatMessages.value.length, length => {
+  if (!fullscreen.value || chatOpen.value) return
+  const latest = chatMessages.value[length - 1]
+  if (!latest) return
+  clearTimeout(toastTimer)
+  chatToast.value = chatToast.value
+    ? { username: latest.username, body: latest.body, count: chatToast.value.count + 1 }
+    : { username: latest.username, body: latest.body, count: 1 }
+  toastTimer = setTimeout(hideToast, 5000)
+})
+watch([fullscreen, chatOpen], () => {
+  if (!fullscreen.value || chatOpen.value) hideToast()
+})
+
+// Floating window: the same player, shrunk into a corner above the page, so the
+// room can be left while the film keeps playing.
+const FLOAT_KEY = 'inbetween.room.float'
+const floating = ref(false)
+const floatPosition = ref(readFloatPosition())
+const floatDragging = ref(false)
+
+function readFloatPosition() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FLOAT_KEY) || 'null')
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) return { x: saved.x, y: saved.y }
+  } catch { /* Storage is optional. */ }
+  return null
+}
+function floatWidth() {
+  return Math.min(380, Math.max(220, Math.round(window.innerWidth * 0.46)))
+}
+function floatHeight() {
+  return Math.round(floatWidth() * 9 / 16) + 96
+}
+function clampFloat(x, y) {
+  return {
+    x: Math.min(Math.max(0, x), Math.max(0, window.innerWidth - floatWidth())),
+    y: Math.min(Math.max(0, y), Math.max(0, window.innerHeight - floatHeight())),
+  }
+}
+function defaultFloatPosition() {
+  return clampFloat(window.innerWidth - floatWidth() - 16, window.innerHeight - floatHeight() - 16)
+}
+const floatStyle = computed(() => {
+  if (!floating.value) return null
+  const p = floatPosition.value || defaultFloatPosition()
+  return { left: p.x + 'px', top: p.y + 'px', width: floatWidth() + 'px' }
+})
+function toggleFloating() {
+  floating.value = !floating.value
+  if (floating.value) {
+    if (document.fullscreenElement) document.exitFullscreen()
+    expanded.value = false
+    const p = floatPosition.value || defaultFloatPosition()
+    floatPosition.value = clampFloat(p.x, p.y)
+  } else {
+    try { localStorage.setItem(FLOAT_KEY, JSON.stringify(floatPosition.value)) } catch { /* Storage is optional. */ }
+  }
+  controlsActivity()
+}
+function startFloatDrag(e) {
+  if (!floating.value) return
+  const start = floatPosition.value || defaultFloatPosition()
+  const originX = e.clientX
+  const originY = e.clientY
+  floatDragging.value = true
+  function move(event) {
+    floatPosition.value = clampFloat(start.x + event.clientX - originX, start.y + event.clientY - originY)
+  }
+  function finish() {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', finish)
+    floatDragging.value = false
+    try { localStorage.setItem(FLOAT_KEY, JSON.stringify(floatPosition.value)) } catch { /* Storage is optional. */ }
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', finish)
+  e.preventDefault()
+}
+function keepFloatOnScreen() {
+  if (floating.value && floatPosition.value) {
+    floatPosition.value = clampFloat(floatPosition.value.x, floatPosition.value.y)
+  }
+}
 
 function clock(t) {
   const n = Math.floor(Number.isFinite(t) ? Math.max(0, t) : 0)
@@ -130,15 +243,24 @@ async function fullScreen() {
   expanded.value = true
 }
 function keydown(e) {
-  if (e.key === 'Escape') expanded.value = false
+  if (e.key === 'Escape') {
+    if (fullscreen.value && chatOpen.value) {
+      chatOpen.value = false
+    } else {
+      expanded.value = false
+      floating.value = false
+    }
+  }
   controlsActivity()
 }
 onMounted(() => {
   window.addEventListener('keydown', keydown)
+  window.addEventListener('resize', keepFloatOnScreen)
   document.addEventListener('fullscreenchange', syncFullscreen)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', keydown)
+  window.removeEventListener('resize', keepFloatOnScreen)
   document.removeEventListener('fullscreenchange', syncFullscreen)
   clearTimeout(idleTimer)
 })
@@ -166,8 +288,13 @@ onBeforeUnmount(() => {
     <MovieUpload @start="startUpload" @uploaded="uploaded" @subtitled="emit('updated-movie', $event)" @complete="finishUpload"/>
   </section>
   <div class="room-layout">
-    <section v-if="movie" ref="screen" class="screen" :class="{ expanded, 'controls-idle': fullscreen && controlsIdle }"
+    <section v-if="movie" ref="screen" class="screen" :class="{ expanded, floating, 'controls-idle': fullscreen && controlsIdle }" :style="floatStyle"
       @pointermove="controlsActivity" @pointerdown="controlsActivity" @touchstart.passive="controlsActivity">
+      <div v-if="floating" class="float-bar" @pointerdown="startFloatDrag">
+        <span class="float-grip" aria-hidden="true"></span>
+        <strong>{{ filmTitle(movie.videoName) }}</strong>
+        <button type="button" aria-label="退出悬浮窗" @click="toggleFloating"><Maximize2 :size="14" aria-hidden="true"/></button>
+      </div>
       <div class="screen-image">
         <video :key="movie.id" ref="player" :muted="muted" :src="movieBase + '/video'" playsinline preload="auto" disablepictureinpicture
           @loadedmetadata="metadata" @canplay="align()" @timeupdate="elapsed = $event.target.currentTime"
@@ -190,12 +317,31 @@ onBeforeUnmount(() => {
           @input="draftTime = Number($event.target.value)" @change="seek" @pointercancel="draftTime = null">
         <span class="elapsed">{{ clock(duration) }}</span>
         <button @click="player.muted = !muted; muted = player.muted" :aria-label="muted ? '取消静音' : '静音'"><component :is="muted ? VolumeX : Volume2" :size="19"/></button>
+        <button v-if="fullscreen" @click="toggleChat" :aria-label="chatOpen ? '收起聊天' : '聊天'">
+          <MessageSquare :size="18"/><span v-if="chatUnread" class="chat-badge" aria-hidden="true">{{ chatUnread }}</span>
+        </button>
+        <button @click="toggleFloating" :aria-label="floating ? '退出悬浮窗' : '悬浮窗'"><component :is="floating ? Maximize2 : PictureInPicture2" :size="18"/></button>
         <button @click="fullScreen" :aria-label="expanded ? '退出全屏' : '全屏'"><Maximize :size="18"/></button>
       </div>
+      <RoomChat v-if="fullscreen && chatOpen" overlay :messages="chatMessages" :sending="chatSending" :error="chatError"
+        :closed="chatClosed" :username="username" @send="sendChat" @seen="markChatRead" @close="chatOpen = false"/>
+      <button v-if="fullscreen && chatToast" type="button" class="chat-toast" @click="openChatFromToast">
+        <strong>{{ chatToast.username }}</strong>
+        <span>{{ chatToast.body }}</span>
+        <em v-if="chatToast.count > 1">+{{ chatToast.count - 1 }}</em>
+        <span class="chat-toast-hint">点开聊天</span>
+      </button>
     </section>
-    <section v-else class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选择电影</h2><button class="secondary" aria-haspopup="dialog" @click="openPicker">选择影片</button></section>
+    <section v-if="movie && floating" class="screen empty-screen float-slot">
+      <PictureInPicture2 :size="30" aria-hidden="true"/>
+      <h2>正在悬浮窗播放</h2>
+      <button class="secondary" @click="toggleFloating">恢复播放器</button>
+    </section>
+    <section v-if="!movie" class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选择电影</h2><button class="secondary" aria-haspopup="dialog" @click="openPicker">选择影片</button></section>
     <aside class="room-sidebar">
     <VoiceChat :base="base" :player="player"/>
+    <RoomChat :messages="chatMessages" :sending="chatSending" :error="chatError" :closed="chatClosed"
+      :username="username" @send="sendChat" @seen="markChatRead"/>
     <RoomSubtitles v-if="movie" v-model="showSubtitles" v-model:size="subtitleSize" :movie="movie" :connected="connected" :offset="offset"
       :subtitle-failed="subtitleFailed" @clear-error="subtitleFailed = false" @command="command" @updated="emit('updated-movie', $event)"/>
     </aside>
