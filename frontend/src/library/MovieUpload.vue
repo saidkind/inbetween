@@ -52,7 +52,7 @@ function upload() {
   progress.value = 0
   error.value = ''
   xhr.upload.onprogress = e => {
-    if (e.lengthComputable) progress.value = Math.round(e.loaded / e.total * 100)
+    if (e.lengthComputable) progress.value = Math.floor(e.loaded / e.total * 100)
   }
   xhr.onload = async () => {
     if (xhr.status === 401) { showLogin(); return }
@@ -102,12 +102,11 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
       <p class="error" v-if="movieIssue || error" role="alert"><CircleAlert :size="17"/>{{ movieIssue || error }}</p>
       <button class="primary upload-btn" :disabled="!canUpload">
         <LoaderCircle v-if="progress !== null" class="spin" :size="17" />
-        {{ checkingMovie ? '正在检查影片…' : progress === null ? '上传影片' : progress === 100 ? '正在处理影片…' : '正在上传 ' + progress + '%' }}
+        {{ checkingMovie ? '正在检查影片…' : progress === null ? '上传影片' : progress === 100 ? '正在确认上传…' : '正在上传 ' + progress + '%' }}
         <ArrowUpRight v-if="progress === null" :size="18"/>
       </button>
       <progress v-if="progress !== null" :value="progress" max="100" aria-label="上传进度"></progress>
       <p v-if="feedback" class="sync-note" role="status">{{ feedback }}</p>
-      <p v-if="progress === 100 && !feedback" class="processing-note" role="status">上传已完成，服务器正在准备可播放的影片。请保持页面打开。</p>
     </form>
     <section class="preview-panel">
       <div class="panel-heading"><h2><MonitorPlay :size="19"/>画面预览</h2><i class="lamp" :class="{ on: preview }"></i></div>

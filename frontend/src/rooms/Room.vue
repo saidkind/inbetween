@@ -61,6 +61,7 @@ function showUpload() {
 }
 function uploaded(item) {
   emit('updated-movie',item)
+  if (item.status === 'processing') return
   uploadSelection = selectMovie(item.id,movieAtUpload)
 }
 async function finishUpload() {

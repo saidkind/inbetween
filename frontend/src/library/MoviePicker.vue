@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Check, Search, X } from 'lucide-vue-next'
 import { useMovieSearch } from './useMovieSearch.js'
+import ConversionStamp from './ConversionStamp.vue'
 
 const props = defineProps({
   movies: { type: Array, required: true },
@@ -21,10 +22,13 @@ const limit = ref(pageSize)
 const detailsOpen = ref(false)
 const selected = computed(() => matches.value.find(entry => entry.id === draft.value))
 const visible = computed(() => matches.value.slice(start.value, limit.value))
-watch(matches, rows => {
-  if (!rows.some(row => row.id === draft.value)) {
-    draft.value = rows.find(row => row.id === props.selectedId)?.id || rows[0]?.id || ''
-  }
+watch([matches, query, alphabetical], ([rows, term, order], [, oldTerm, oldOrder] = []) => {
+  const next = rows.find(row => row.playable && row.id === draft.value)
+    || rows.find(row => row.playable && row.id === props.selectedId)
+    || rows.find(row => row.playable)
+  const sameView = term === oldTerm && order === oldOrder
+  if (sameView && (next?.id || '') === draft.value && (!next || visible.value.includes(next))) return
+  draft.value = next?.id || ''
   const selectedIndex = Math.max(0, rows.findIndex(row => row.id === draft.value))
   start.value = Math.floor(selectedIndex / pageSize) * pageSize
   limit.value = start.value + pageSize
@@ -42,15 +46,19 @@ async function showMore(before = false) {
   if (before) start.value = Math.max(0, start.value - pageSize)
   else limit.value += pageSize
   await nextTick()
-  list.value?.querySelectorAll('.index-row')[firstNew]?.focus()
+  if (!list.value) return
+  const newRows = [...list.value.querySelectorAll('.index-row')].slice(firstNew, before ? pageSize : undefined)
+  newRows.find(row => !row.disabled)?.focus()
 }
-function navigate(event, index) {
-  const last = visible.value.length - 1
+function navigate(event, entry) {
+  const available = visible.value.filter(row => row.playable)
+  const index = available.indexOf(entry)
+  const last = available.length - 1
   const target = { ArrowDown: Math.min(last, index + 1), ArrowUp: Math.max(0, index - 1), Home: 0, End: last }[event.key]
   if (target === undefined) return
   event.preventDefault()
-  draft.value = visible.value[target].id
-  list.value.querySelectorAll('.index-row')[target].focus()
+  draft.value = available[target].id
+  list.value.querySelectorAll('.index-row:enabled')[target].focus()
 }
 function dismiss() {
   if (!props.busy) emit('dismiss')
@@ -93,9 +101,9 @@ onBeforeUnmount(() => dialog.value?.close())
               <button v-if="query.trim()" type="button" class="index-link" @click="clearSearch">清除搜索</button>
             </div>
             <button v-if="start > 0" type="button" class="index-more index-link" @click="showMore(true)">显示前面的影片（{{ start }} 部）</button>
-            <button v-for="(entry, index) in visible" :key="entry.id" type="button" class="index-row" :aria-pressed="entry.id === draft" :disabled="entry.status === 'processing' || entry.status === 'failed'" @click="draft = entry.id" @keydown="navigate($event, index)">
+            <button v-for="entry in visible" :key="entry.id" type="button" class="index-row" :aria-pressed="entry.id === draft" :disabled="!entry.playable" @click="draft = entry.id" @keydown="navigate($event, entry)">
               <span class="index-year">{{ entry.year || '—' }}</span>
-              <span class="index-row-copy"><strong>{{ entry.title }}</strong><small>{{ entry.status === 'processing' ? '转换中…' : entry.status === 'failed' ? '转换失败' : entry.version }}</small></span>
+              <span class="index-row-copy"><strong>{{ entry.title }}</strong><small>{{ entry.version }} <ConversionStamp :status="entry.status"/></small></span>
               <Check v-if="entry.id === draft" :size="17" aria-hidden="true"/>
             </button>
             <button v-if="limit < matches.length" type="button" class="index-more index-link" @click="showMore()">显示更多影片（余 {{ matches.length - limit }} 部）</button>
@@ -111,6 +119,7 @@ onBeforeUnmount(() => dialog.value?.close())
             </dl>
             <p class="index-file-label">原始文件名</p><p class="index-filename">{{ selected.filename }}</p>
           </article>
+          <p v-else-if="matches.length" class="index-no-selection">当前列表中暂无可放映的电影。</p>
         </aside>
       </div>
       <p v-if="actionError" role="alert" class="index-action-error">{{ actionError }}</p>
@@ -118,7 +127,7 @@ onBeforeUnmount(() => dialog.value?.close())
         <button type="button" class="index-detail-toggle" aria-controls="index-detail" :aria-expanded="!!selected && detailsOpen" :disabled="!selected" @click="detailsOpen = !detailsOpen">
           <small>{{ detailsOpen ? '收起文件信息 ↓' : '查看文件信息 ↑' }}</small><strong>{{ selected?.title || '未选择影片' }}</strong>
         </button>
-        <button type="button" class="index-confirm" :disabled="!selected || busy || loading || !!libraryError || (inRoom && draft === selectedId)" @click="emit('choose', draft)">
+        <button type="button" class="index-confirm" :disabled="!selected?.playable || busy || loading || !!libraryError || (inRoom && draft === selectedId)" @click="emit('choose', draft)">
           {{ inRoom ? '放映' : '选用这部电影' }}<ArrowRight :size="17" aria-hidden="true"/>
         </button>
       </footer>

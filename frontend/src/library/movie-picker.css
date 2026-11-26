@@ -50,14 +50,17 @@ body:has(.film-index[open]) { overflow: hidden; }
   width: 100%; min-height: 64px; display: grid; grid-template-columns: 43px minmax(0, 1fr) 17px; align-items: center; gap: 12px;
   padding: 9px 12px; border: 0; border-bottom: 1px solid #d8cbb1; background: transparent; color: inherit; text-align: left;
 }
-.index-row:hover { background: #e9dfc9; }
+.index-row:enabled:hover { background: #e9dfc9; }
+.index-row:disabled { color: var(--index-muted); }
 .film-index .index-row:focus-visible { outline-offset: -3px; }
 .index-row[aria-pressed=true] { background: #e9debf; box-shadow: inset 3px 0 var(--oxblood); }
-.index-row svg { color: var(--oxblood); }
+.index-row > svg { color: var(--oxblood); }
 .index-year { color: #625d4c; font: 13px var(--mono); text-align: center; }
 .index-row-copy { min-width: 0; }
 .index-row-copy strong, .index-detail-toggle strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 19px/1.23 var(--index-serif); }
 .index-row-copy small { display: block; margin-top: 3px; color: var(--index-muted); font-size: 12px; }
+.index-row-copy small span { margin-inline-start: 3px; }
+.index-no-selection { text-align: center; color: var(--index-muted); font-size: 14px; }
 .index-message { display: grid; justify-items: center; padding: 36px 12px; color: var(--index-muted); }
 .index-more { display: block; margin: 7px auto 0; min-height: 40px; color: var(--oxblood); }
 .index-desk {
@@ -82,6 +85,7 @@ body:has(.film-index[open]) { overflow: hidden; }
 .index-foot { justify-content: flex-end; padding: 13px 24px; border-top: 1px solid #b5a688; background: #efe4ce; }
 .index-confirm { display: inline-flex; min-height: 42px; align-items: center; gap: 16px; padding: 8px 18px; background: var(--oxblood); color: #fff2d8; border: 1px solid #753126; border-radius: 2px; font-weight: 650; }
 .index-confirm:hover:enabled { background: #692d24; }
+.index-confirm:disabled { background: #e2d7be; border-color: #baaa8b; color: #645e50; }
 .index-detail-toggle { display: none; }
 .index-action-error { padding: 8px 24px; color: var(--oxblood); font-size: 14px; }
 @media (max-width: 660px) {

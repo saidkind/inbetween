@@ -25,8 +25,9 @@ function setOffset() {
       <label class="subtitle-switch"><input type="checkbox" v-model="showSubtitles" @change="emit('clear-error')">本机显示字幕</label>
       <p v-if="subtitleFailed" class="error" role="status">字幕加载失败，可关闭再开启字幕重试。</p>
       <div class="subtitle-size">
-        <label for="subtitle-size">字幕大小</label><output for="subtitle-size">{{ size }}%</output>
-        <input id="subtitle-size" type="range" :min="SUBTITLE_SIZE_MIN" :max="SUBTITLE_SIZE_MAX" :step="SUBTITLE_SIZE_STEP"
+        <label for="subtitle-size">本机字幕大小</label><output for="subtitle-size">{{ size }}%</output>
+        <input id="subtitle-size" class="console-slider" type="range" :min="SUBTITLE_SIZE_MIN" :max="SUBTITLE_SIZE_MAX" :step="SUBTITLE_SIZE_STEP"
+          :style="{ '--divisions': (SUBTITLE_SIZE_MAX - SUBTITLE_SIZE_MIN) / SUBTITLE_SIZE_STEP }"
           :value="size" :aria-valuetext="size + '%'" @input="size = Number($event.target.value)">
       </div>
       <p class="offset-value">{{ formattedOffset }}</p>
@@ -41,7 +42,7 @@ function setOffset() {
       </form>
       <button class="reset" :disabled="!connected || offset === 0" @click="emit('command', 'offset', 0)"><RotateCcw :size="14"/>恢复原始时间轴</button>
       </details>
-      <small class="sync-note">偏移调整会同步给房间里的所有人；字幕大小只影响本机显示。</small>
+      <small class="sync-note">时间偏移会同步给房间里的所有人。</small>
     </template>
   </section>
 </template>

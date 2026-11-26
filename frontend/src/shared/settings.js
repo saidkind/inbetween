@@ -19,7 +19,7 @@ export async function loadSettings() {
       })
       .catch(() => {
         pending = null
-        return settings.value
+        return null
       })
   }
   return pending

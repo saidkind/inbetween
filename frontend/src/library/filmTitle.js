@@ -23,5 +23,7 @@ export function catalogEntry(movie) {
   const source = filename.match(/(?:^|[\s._(\[-])(WEB[. -]?DL|WEBRip|Blu[. -]?Ray|REMUX|BDRip|BRRip|修复版)(?=$|[\s._)\]-])/i)?.[1]
   const version = [resolution, source && (sourceNames[source.toLowerCase().replace(/[. -]/g, '')] || source), extension].filter(Boolean).join(' · ')
   const subtitle = movie.subtitleName?.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || (movie.subtitleName ? '已配字幕' : '暂无')
-  return { id: movie.id, filename, title, year, version, subtitle, added: Date.parse(movie.createdAt) || 0, status: movie.status || '', error: movie.error || '' }
+  const status = movie.status || ''
+  return { id: movie.id, filename, title, year, version, subtitle, added: Date.parse(movie.createdAt) || 0,
+    status, error: movie.error || '', playable: status !== 'processing' && status !== 'failed' }
 }

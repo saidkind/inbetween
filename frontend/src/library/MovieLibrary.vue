@@ -4,6 +4,7 @@ import { ArrowUpRight, Captions, ChevronDown, Plus, Search, X } from 'lucide-vue
 import { useMovieSearch } from './useMovieSearch.js'
 import DeleteItem from '../shared/DeleteItem.vue'
 import MovieUpload from './MovieUpload.vue'
+import ConversionStamp from './ConversionStamp.vue'
 import SubtitleForm from '../subtitles/SubtitleForm.vue'
 
 const props = defineProps({ movies: { type: Array, required: true }, loading: Boolean, error: String, canManage: Boolean })
@@ -82,14 +83,14 @@ function subtitleAdded(movie) {
           <span class="library-year" :aria-label="entry.year ? entry.year + ' 年' : '年份未标注'">{{ entry.year || '—' }}</span>
           <div class="library-identity">
             <h3>{{ entry.title }}</h3>
-            <p>{{ entry.version }}<span v-if="entry.status === 'processing'" class="library-state"> · 转换中…</span><span v-else-if="entry.status === 'failed'" class="library-state failed"> · 转换失败</span></p>
+            <p><span>{{ entry.version }}</span><ConversionStamp :status="entry.status"/></p>
           </div>
           <span v-if="entry.subtitleName" class="library-sub"><Captions :size="15" aria-hidden="true"/>{{ entry.subtitle === '已配字幕' ? entry.subtitle : entry.subtitle + ' 字幕' }}</span>
           <button v-else type="button" class="library-sub library-sub-action" @click="attachSubtitle(entry)"><Captions :size="15" aria-hidden="true"/>补传字幕</button>
           <button type="button" class="library-info" :aria-expanded="expanded === entry.id" :aria-controls="'file-' + entry.id" @click="expanded = expanded === entry.id ? '' : entry.id">
             文件信息 <ChevronDown :size="14" aria-hidden="true"/>
           </button>
-          <button type="button" class="library-create" :disabled="entry.status === 'processing' || entry.status === 'failed'" @click="emit('create', entry.id)">用这部电影建房 <ArrowUpRight :size="15" aria-hidden="true"/></button>
+          <button type="button" class="library-create" :disabled="!entry.playable" @click="emit('create', entry.id)">用这部电影建房 <ArrowUpRight :size="15" aria-hidden="true"/></button>
         </div>
         <div v-show="expanded === entry.id" :id="'file-' + entry.id" class="library-file">
           <dl><dt>原始文件名</dt><dd>{{ entry.filename }}</dd>
