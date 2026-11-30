@@ -19,15 +19,18 @@
 .chat-form button { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 8px 12px; font-size: 13px; }
 .chat-close { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--ink); }
 .chat-close:hover { color: var(--accent); }
-/* Fullscreen: a panel pinned to the right of the picture, above the controls. */
-.room-chat.overlay {
-  position: absolute; top: 0; right: 0; bottom: 58px; z-index: 4;
-  width: min(360px, 88%); padding: 14px 16px; border: 1px solid #4a5548; border-radius: 0;
-  background: #111a16f2; box-shadow: -12px 0 32px #0007;
+/* Reserve room for the conversation above the controls and keep the upper picture clear. */
+.screen.with-chat {
+  --chat-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
 }
-.room-chat.overlay .chat-list { max-height: none; min-height: 0; flex: 1; }
-.room-chat.overlay .panel-heading { padding-bottom: 6px; }
-.room-chat.overlay .chat-body { background: #24312a; }
+.room-chat.overlay {
+  position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); bottom: var(--chat-bottom); z-index: 4;
+  width: min(24rem, 48%); height: min(27rem, 54%); padding: 8px 14px 14px;
+  border-color: var(--line); background: #111a16f2; box-shadow: 0 4px 16px #0005;
+}
+.room-chat.overlay .chat-list { flex: 1; max-height: none; min-height: 0; }
+.room-chat.overlay .panel-heading { padding-bottom: 0; }
+.room-chat.overlay .chat-body { font-size: 14px; background: #24312a; }
 .room-chat.overlay .chat-item.own .chat-body { background: #2e4136; }
 .chat-badge {
   position: absolute; top: -2px; right: -2px; min-width: 15px; height: 15px; padding: 0 3px;
@@ -41,14 +44,10 @@
   .chat-menu { min-width: 44px; min-height: 36px; }
 }
 @media (max-width: 740px) and (orientation: portrait) {
-  .screen.with-chat { --chat-sheet: 46%; --chat-controls: calc(68px + env(safe-area-inset-bottom, 0px)); }
-  .screen.with-chat .screen-image { flex: none; min-height: 0; height: calc(100% - var(--chat-sheet) - var(--chat-controls)); }
+  .screen.with-chat .screen-image { min-height: 0; }
   .screen.with-chat .room-chat.overlay {
-    top: auto; bottom: var(--chat-controls); width: 100%; height: var(--chat-sheet);
-    padding: 8px 14px; border-inline: 0; border-top: 3px double var(--edge); box-shadow: none;
+    position: static; align-self: center; width: min(28rem, calc(100% - 16px));
+    height: min(20rem, 39%); margin-bottom: var(--chat-bottom);
   }
   .screen.with-chat .controls { padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
-}
-@media (orientation: landscape) and (max-height: 500px) {
-  .room-chat.overlay { width: min(46%, 360px); top: 0; bottom: 66px; padding-block: 5px; }
 }

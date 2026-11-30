@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { apiFetch } from '../shared/session.js'
 
-export function useRoomChat(base, username, onIncoming) {
+export function useRoomChat(base, username, onLiveMessage) {
   const messages = shallowRef([])
   const draft = ref('')
   const sending = ref(false)
@@ -35,7 +35,7 @@ export function useRoomChat(base, username, onIncoming) {
     const message = JSON.parse(event.data)
     if (message.id <= (messages.value.at(-1)?.id || 0)) return
     messages.value = [...messages.value.slice(-499), message]
-    if (message.username !== username) onIncoming(message)
+    onLiveMessage(message)
   }
 
   async function send() {

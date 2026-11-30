@@ -259,8 +259,8 @@ onBeforeUnmount(() => {
             <Play :size="24" fill="currentColor"/><span v-if="blocked">加入同步播放</span>
           </span>
         </button>
-        <ChatDanmaku v-if="!fullscreen || !chatOpen" :key="movie.id" ref="danmaku" :messages="chat.messages"
-          :interactive="fullscreen" @open="openChat"/>
+        <ChatDanmaku :key="movie.id" ref="danmaku" :messages="chat.messages"
+          :interactive="fullscreen && !chatOpen" @open="openChat"/>
       </div>
       <div ref="controls" class="controls" @focusin="controlsActivity" @focusout="controlsActivity">
         <button :disabled="!connected || !duration || !!mediaError" @click="toggle" :aria-label="blocked ? '加入同步播放' : playing ? '暂停' : '播放'"><component :is="playing && !blocked ? Pause : Play" :size="19"/></button>

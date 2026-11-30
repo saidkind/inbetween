@@ -41,13 +41,13 @@ defineExpose({ enqueue })
 <template>
   <div class="danmaku" :aria-hidden="!interactive">
     <template v-for="(message, lane) in lanes" :key="lane">
-      <component v-if="message" :is="interactive ? 'button' : 'div'" :key="message.id"
-        class="danmaku-entry" :style="{ '--lane': lane }" :type="interactive ? 'button' : undefined"
+      <button v-if="message" :key="message.id" type="button" :disabled="!interactive"
+        class="danmaku-entry" :style="{ '--lane': lane }"
         :aria-label="interactive ? '打开聊天，' + (message.nickname || message.username) + '：' + message.body : undefined"
-        @click="interactive && emit('open')" @animationend.self="advance(lane, message.id)">
+        @click="emit('open')" @animationend.self="advance(lane, message.id)">
         <UserAvatar :name="message.nickname || message.username" :src="message.avatarUrl"/>
         <strong>{{ message.nickname || message.username }}</strong><span class="danmaku-text">{{ message.body }}</span>
-      </component>
+      </button>
     </template>
   </div>
 </template>
@@ -70,7 +70,7 @@ defineExpose({ enqueue })
 .danmaku-entry .avatar { width: calc(var(--line-height) - 3px); height: calc(var(--line-height) - 3px); font-size: .7em; text-shadow: none; }
 .danmaku-entry strong, .danmaku-text { overflow: hidden; text-overflow: ellipsis; }
 .danmaku-entry strong { flex: none; max-width: min(25cqw, 12em); color: var(--brass); font-size: .86em; }
-button.danmaku-entry { pointer-events: auto; cursor: pointer; }
+.danmaku-entry:enabled { pointer-events: auto; cursor: pointer; }
 button.danmaku-entry:focus-visible {
   left: 6px; transform: none !important; animation-play-state: paused; outline-offset: 0;
 }
