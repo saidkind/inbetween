@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -33,14 +32,11 @@ func (a *Service) allowLogin(remote string) bool {
 	return true
 }
 
+// The cookie is Secure only when the connection really is: a LAN viewer on
+// plain HTTP would otherwise have the browser drop it and stay signed out.
 func cookieFor(r *http.Request, token string, age int) *http.Cookie {
-	host := r.URL.Hostname()
-	if host == "" {
-		h := url.URL{Host: r.Host}
-		host = h.Hostname()
-	}
-	local := strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
-	return &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil || !local || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"), SameSite: http.SameSiteLaxMode, MaxAge: age}
+	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: age}
 }
 
 func (a *Service) Login(w http.ResponseWriter, r *http.Request) {
