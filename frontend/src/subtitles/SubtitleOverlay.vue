@@ -1,6 +1,7 @@
 <script setup>
 import { apiFetch } from '../shared/session.js'
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { withScriptResolution } from './assResolution.js'
 
 const props = defineProps({ video: HTMLVideoElement, base: String, kind: String, offset: Number, scale: Number })
 const emit = defineEmits(['error'])
@@ -39,7 +40,7 @@ onMounted(async () => {
           doc.head.append(style)
         }
       }
-      styled = new ASS(script, props.video, { container: container.value })
+      styled = new ASS(withScriptResolution(script), props.video, { container: container.value })
       // A track added mid-film missed the playing event that starts ASS.js's frame loop.
       if (!props.video.paused) props.video.dispatchEvent(new Event('playing'))
     } else {
