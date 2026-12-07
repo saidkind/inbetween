@@ -25,6 +25,8 @@ func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.H
 	mux.HandleFunc("GET /api/movies", l.list)
 	mux.HandleFunc("POST /api/movies", l.upload)
 	mux.HandleFunc("GET /api/movies/{id}/{kind}", l.media)
+	mux.HandleFunc("GET /api/movies/{id}/stream", l.streamInfo)
+	mux.HandleFunc("GET /api/movies/{id}/stream/{file}", l.streamFile)
 	settingsAPI := serverSettings{store: store}
 	mux.HandleFunc("GET /api/settings", settingsAPI.read)
 	mux.HandleFunc("PUT /api/admin/settings", auth.RequireAdmin(settingsAPI.update))
