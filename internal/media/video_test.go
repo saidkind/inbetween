@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"inbetween/internal/httpx"
 )
 
-func TestMKVConversion(t *testing.T) {	if _, err := exec.LookPath("ffmpeg"); err != nil {
+func TestMKVConversion(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires FFmpeg")
 	}
 	dir := t.TempDir()
@@ -22,7 +25,7 @@ func TestMKVConversion(t *testing.T) {	if _, err := exec.LookPath("ffmpeg"); err
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixture: %s, %v", out, err)
 	}
-	if err := PrepareVideo(context.Background(), dir, "clip.mkv"); err != nil {
+	if err := PrepareVideo(context.Background(), dir, "clip.mkv", true); err != nil {
 		t.Fatal(err)
 	}
 	info, err := probe(context.Background(), filepath.Join(dir, "video.mp4"), "mov", false)
@@ -60,6 +63,73 @@ func TestEncoderSelection(t *testing.T) {
 	// Software encoding uses every core: four threads left half the CPU idle.
 	if !strings.Contains(strings.Join(libx264.quality, " "), "-threads:v 0") {
 		t.Fatalf("software encoder is thread limited: %v", libx264.quality)
+	}
+}
+
+func TestHEVCUsesHighQualityH264(t *testing.T) {
+	encoder := encoderForVideo(context.Background(), "hevc")
+	if encoder.name != "libx264" || !slices.Equal(encoder.quality, []string{"-threads:v", "0", "-preset", "slow", "-crf", "16"}) {
+		t.Fatalf("unexpected HEVC conversion settings: %+v", encoder)
+	}
+}
+
+func TestHEVCPlaybackFormats(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires FFmpeg")
+	}
+	encoders, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(encoders, []byte(" libx265 ")) {
+		t.Skip("libx265 is needed to generate the HEVC fixture")
+	}
+	source := filepath.Join(t.TempDir(), "test.mkv")
+	fixture := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x48:r=10",
+		"-frames:v", "4", "-c:v", "libx265", "-pix_fmt", "yuv420p10le", source)
+	if out, err := fixture.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v: %s", err, out)
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		codec, pixels string
+		keepHEVC      bool
+	}{
+		{"hevc", "yuv420p10le", true},
+		{"h264", "yuv420p", false},
+	} {
+		t.Run(tc.codec, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "source"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := PrepareVideo(context.Background(), dir, "test.mkv", tc.keepHEVC); err != nil {
+				t.Fatal(err)
+			}
+			info, err := probe(context.Background(), filepath.Join(dir, "video.mp4"), "mov", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := info.primary("video"); v == nil || v.Codec != tc.codec || v.Pixels != tc.pixels || v.Frames != "4" {
+				t.Fatalf("unexpected output: %+v", v)
+			}
+			if tc.keepHEVC {
+				digest := func(file string) string {
+					t.Helper()
+					out, err := exec.Command("ffmpeg", "-v", "error", "-i", file, "-map", "0:v:0", "-f", "hash", "-").Output()
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(out)
+				}
+				if digest(source) != digest(filepath.Join(dir, "video.mp4")) {
+					t.Fatal("remux changed the decoded video frames")
+				}
+			}
+		})
 	}
 }
 

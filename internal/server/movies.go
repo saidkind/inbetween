@@ -29,6 +29,11 @@ func (l library) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (l library) upload(w http.ResponseWriter, r *http.Request) {
+	hevcMode := r.URL.Query().Get("hevc")
+	if hevcMode != "" && hevcMode != "copy" && hevcMode != "h264" {
+		httpx.Error(w, http.StatusBadRequest, "请选择保留 H.265 或转为 H.264。")
+		return
+	}
 	limit, err := l.settings.MaxUploadBytes()
 	if err != nil {
 		httpx.Failure(w, err)
@@ -47,7 +52,7 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.RemoveAll(stage)
-	m := movie{}
+	m := movie{KeepHEVC: hevcMode != "h264"}
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -106,15 +111,18 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer must not wait for the conversion: a long film takes minutes, and
 	// the library already lists it as processing.
-	l.convert(dir, m.VideoName)
+	l.convert(dir, m)
 	httpx.JSON(w, http.StatusCreated, m)
 }
 
 // convert turns the uploaded file into a playable MP4 in the background and
 // publishes the result. The request that started it has already finished.
-func (l library) convert(dir, name string) {
+func (l library) convert(dir string, uploaded movie) {
 	go func() {
-		if err := media.PrepareVideo(context.Background(), dir, name); err != nil {
+		err := media.PrepareVideo(context.Background(), dir, uploaded.VideoName, uploaded.KeepHEVC)
+		movieUpdateMu.Lock()
+		defer movieUpdateMu.Unlock()
+		if err != nil {
 			log.Printf("conversion of %s failed: %v", filepath.Base(dir), err)
 			failConversion(dir, err)
 			return
@@ -127,6 +135,10 @@ func (l library) convert(dir, name string) {
 		m.Status, m.Error = movieReady, ""
 		if err := writeMovie(dir, m); err != nil {
 			log.Printf("publishing %s: %v", filepath.Base(dir), err)
+			return
+		}
+		if err := os.Remove(filepath.Join(dir, "source")); err != nil {
+			log.Printf("removing prepared source for %s: %v", filepath.Base(dir), err)
 		}
 	}()
 }
@@ -161,15 +173,24 @@ func (l library) resumeConversions() {
 		}
 		dir := filepath.Join(l.dir, entry.Name())
 		m, err := readMovie(dir)
-		if err != nil || m.Status != movieProcessing {
+		if err != nil {
+			continue
+		}
+		if m.Status == movieReady {
+			// A restart can fall between publishing the movie and removing its upload.
+			if err := os.Remove(filepath.Join(dir, "source")); err != nil && !os.IsNotExist(err) {
+				log.Printf("removing prepared source for %s: %v", m.ID, err)
+			}
+		}
+		if m.Status != movieProcessing {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, "source")); err != nil {
-			m.Status, m.Error = movieFailed, "转换被中断，请重新上传这部影片。"
+			m.Status, m.Error = movieFailed, "影片处理被中断，请重新上传这部影片。"
 			writeMovie(dir, m)
 			continue
 		}
-		l.convert(dir, m.VideoName)
+		l.convert(dir, m)
 	}
 }
 
@@ -187,10 +208,10 @@ func (l library) media(w http.ResponseWriter, r *http.Request) {
 		// beats a bare 404 while the upload is still being prepared.
 		if m, err := readMovie(dir); err == nil && !m.playable() {
 			if m.Status == movieFailed {
-				httpx.Error(w, http.StatusConflict, "这部影片转换失败："+m.Error)
+				httpx.Error(w, http.StatusConflict, "这部影片处理失败："+m.Error)
 				return
 			}
-			httpx.Error(w, http.StatusConflict, "影片正在转换中，完成后即可播放。")
+			httpx.Error(w, http.StatusConflict, "影片正在处理中，完成后即可播放。")
 			return
 		}
 		file, mime = "video.mp4", "video/mp4"

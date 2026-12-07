@@ -122,7 +122,11 @@ type videoEncoder struct {
 	quality []string
 }
 
-var libx264 = videoEncoder{name: "libx264", quality: []string{"-threads:v", "0", "-preset", "veryfast", "-crf", "20"}}
+func x264Encoder(preset, crf string) videoEncoder {
+	return videoEncoder{name: "libx264", quality: []string{"-threads:v", "0", "-preset", preset, "-crf", crf}}
+}
+
+var libx264 = x264Encoder("veryfast", "20")
 
 var hardwareEncoders = []videoEncoder{
 	{name: "h264_amf", quality: []string{"-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-quality", "balanced"}},
@@ -140,15 +144,18 @@ func pickEncoder(works func(videoEncoder) bool) videoEncoder {
 }
 
 var (
-	encoderOnce sync.Once
+	encoderOnce   sync.Once
 	chosenEncoder videoEncoder
 )
 
-func hardwareEncoder(ctx context.Context) videoEncoder {
+func encoderForVideo(ctx context.Context, codec string) videoEncoder {
+	if codec == "hevc" {
+		return x264Encoder("slow", "16")
+	}
 	encoderOnce.Do(func() {
 		chosenEncoder = pickEncoder(func(candidate videoEncoder) bool { return encoderWorks(ctx, candidate) })
 		if chosenEncoder.name != libx264.name {
-			log.Printf("converting movies with %s", chosenEncoder.name)
+			log.Printf("hardware encoder available: %s", chosenEncoder.name)
 		}
 	})
 	return chosenEncoder
@@ -172,7 +179,7 @@ func encoderWorks(ctx context.Context, encoder videoEncoder) bool {
 	return err == nil && info.primary("video") != nil
 }
 
-func PrepareVideo(ctx context.Context, dir, filename string) error {
+func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) error {
 	demux := formats.Video(filename)
 	select {
 	case conversionSlots <- struct{}{}:
@@ -204,21 +211,21 @@ func PrepareVideo(ctx context.Context, dir, filename string) error {
 	dest := filepath.Join(dir, "video.mp4")
 	tail = append(tail, "-movflags", "+faststart", dest)
 
-	codecArgs := func(encoder videoEncoder) []string {
-		args := []string{"-c:v", encoder.name}
-		args = append(args, encoder.quality...)
-		return append(args, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p")
+	mux := func(videoArgs ...string) error {
+		args := append(append(append([]string{}, head...), videoArgs...), tail...)
+		return runMedia(ctx, "ffmpeg", demux, "无法将影片封装为可播放的 MP4，请确认文件完整且未加密。", nil, args...)
 	}
 	convert := func(encoder videoEncoder) error {
-		args := append(append(append([]string{}, head...), codecArgs(encoder)...), tail...)
-		return runMedia(ctx, "ffmpeg", demux, "无法将影片转换为可播放的 MP4，请确认文件完整且未加密。", nil, args...)
+		args := append([]string{"-c:v", encoder.name}, encoder.quality...)
+		return mux(append(args, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p")...)
 	}
-	if video.Codec == "h264" && video.Pixels == "yuv420p" {
-		// The picture is already playable: only remux it.
-		args := append(append(append([]string{}, head...), "-c:v", "copy"), tail...)
-		err = runMedia(ctx, "ffmpeg", demux, "无法将影片转换为可播放的 MP4，请确认文件完整且未加密。", nil, args...)
-	} else {
-		encoder := hardwareEncoder(ctx)
+	switch {
+	case keepHEVC && video.Codec == "hevc":
+		err = mux("-c:v", "copy", "-tag:v", "hvc1")
+	case video.Codec == "h264" && video.Pixels == "yuv420p":
+		err = mux("-c:v", "copy")
+	default:
+		encoder := encoderForVideo(ctx, video.Codec)
 		err = convert(encoder)
 		if err != nil && encoder.name != libx264.name {
 			log.Printf("falling back to %s: %v", libx264.name, err)
@@ -236,5 +243,5 @@ func PrepareVideo(ctx context.Context, dir, filename string) error {
 	if output.primary("video") == nil || duration <= 0 {
 		return httpx.InputError("影片没有可播放的画面或时长。")
 	}
-	return os.Remove(source)
+	return nil
 }

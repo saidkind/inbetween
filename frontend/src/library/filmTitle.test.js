@@ -27,7 +27,7 @@ test('ordinary filenames retain numeric titles and only expose known metadata', 
 })
 
 test('conversion state survives the catalog mapping', () => {
-  // The library only shows "转换中" when this field reaches the components.
+  // The library only shows "处理中" when this field reaches the components.
   const converting = catalogEntry({ id: 'a', videoName: 'film.1080p.mkv', status: 'processing' })
   assert.equal(converting.status, 'processing')
   const failed = catalogEntry({ id: 'b', videoName: 'film.1080p.mkv', status: 'failed', error: '文件损坏' })

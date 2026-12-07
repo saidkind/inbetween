@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -24,8 +25,10 @@ const (
 
 type movie struct {
 	subtitleInfo
-	ID        string    `json:"id"`
-	VideoName string    `json:"videoName"`
+	ID        string `json:"id"`
+	VideoName string `json:"videoName"`
+	// Jobs saved before this option was introduced always produced H.264.
+	KeepHEVC  bool      `json:"keepHEVC,omitempty"`
 	Status    string    `json:"status,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -45,6 +48,9 @@ type library struct {
 }
 
 var validID = regexp.MustCompile("^[a-f0-9]{32}$")
+
+// Subtitle uploads and background preparation both update movie.json.
+var movieUpdateMu sync.Mutex
 
 func readMovie(dir string) (movie, error) {
 	var m movie

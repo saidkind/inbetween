@@ -61,7 +61,7 @@ func (s *screenings) addSubtitle(w http.ResponseWriter, r *http.Request) {
 
 	// Decode outside the lock. Publish once for the film and notify each room showing it.
 	s.mu.Lock()
-	m, err := readMovie(dir)
+	m, err := publishSubtitle(stage, dir, name)
 	if err != nil {
 		s.mu.Unlock()
 		if os.IsNotExist(err) {
@@ -71,44 +71,42 @@ func (s *screenings) addSubtitle(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, err)
 		return
 	}
-	if m.SubtitleName != "" {
-		s.mu.Unlock()
-		httpx.Error(w, 409, "这部电影已有字幕。")
-		return
-	}
-	m.subtitleInfo = subtitleInfo{SubtitleName: name, SubtitleKind: formats.Subtitle(name)}
-	if err = publishSubtitle(stage, dir, m); err == nil {
-		for _, rm := range s.rooms {
-			rm.mu.Lock()
-			if rm.movie.ID == id {
-				rm.movie = m
-				rm.revision++
-				rm.notify()
-			}
-			rm.mu.Unlock()
+	for _, rm := range s.rooms {
+		rm.mu.Lock()
+		if rm.movie.ID == id {
+			rm.movie = m
+			rm.revision++
+			rm.notify()
 		}
+		rm.mu.Unlock()
 	}
 	s.mu.Unlock()
-	if err != nil {
-		httpx.Failure(w, err)
-		return
-	}
 	httpx.JSON(w, http.StatusCreated, m)
 }
 
 // The metadata rename publishes an already-complete track to library readers.
-func publishSubtitle(stage, dir string, m movie) error {
+func publishSubtitle(stage, dir, name string) (movie, error) {
+	movieUpdateMu.Lock()
+	defer movieUpdateMu.Unlock()
+	m, err := readMovie(dir)
+	if err != nil {
+		return m, err
+	}
+	if m.SubtitleName != "" {
+		return m, httpx.Problem{Status: http.StatusConflict, Message: "这部电影已有字幕。"}
+	}
+	m.subtitleInfo = subtitleInfo{SubtitleName: name, SubtitleKind: formats.Subtitle(name)}
 	if err := writeMovie(stage, m); err != nil {
-		return err
+		return m, err
 	}
 	file := map[string]string{"vtt": "subtitles.vtt", "ass": "subtitles.ass", "pgs": "subtitles.sup"}[m.SubtitleKind]
 	track := filepath.Join(dir, file)
 	if err := os.Rename(filepath.Join(stage, file), track); err != nil {
-		return err
+		return m, err
 	}
 	if err := os.Rename(filepath.Join(stage, "movie.json"), filepath.Join(dir, "movie.json")); err != nil {
 		os.Remove(track)
-		return err
+		return m, err
 	}
-	return nil
+	return m, nil
 }

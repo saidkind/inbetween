@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, useId, onMounted, onBeforeUnmount } from 'vue'
 import { ArrowUpRight, CircleAlert, LoaderCircle, MonitorPlay } from 'lucide-vue-next'
 import FileDrop from '../shared/FileDrop.vue'
 import { apiFetch, showLogin } from '../shared/session.js'
@@ -10,6 +10,8 @@ const maxUploadBytes = computed(() => settings.value.maxUploadBytes || DEFAULT_M
 const formKey = ref(0)
 const feedback = ref('')
 const video = ref(null)
+const hevcMode = ref('copy')
+const encodingHintId = useId()
 const subtitle = ref(null)
 const preview = ref('')
 const previewError = ref(false)
@@ -47,7 +49,7 @@ function upload() {
   emit('start')
   data.append('video', video.value)
   const xhr = new XMLHttpRequest()
-  xhr.open('POST', '/api/movies')
+  xhr.open('POST', '/api/movies?hevc=' + hevcMode.value)
   xhr.responseType = 'json'
   progress.value = 0
   error.value = ''
@@ -64,6 +66,7 @@ function upload() {
     const item = xhr.response
     emit('uploaded', item)
     video.value = null
+    hevcMode.value = 'copy'
     subtitle.value = null
     progress.value = null
     formKey.value++
@@ -71,7 +74,7 @@ function upload() {
     // The server answers as soon as the file is stored and converts it behind
     // the scenes, so the form is usable again right away.
     const converting = item.status === 'processing'
-    feedback.value = converting ? '已加入片库，服务器正在后台转换，完成后即可放映。' : ''
+    feedback.value = converting ? '已加入片库，影片处理完成后即可放映。' : ''
     if (!selectedSubtitle) return
     try {
       const form = new FormData()
@@ -80,7 +83,7 @@ function upload() {
       const updated = await res.json()
       if (!res.ok) throw new Error(updated.error)
       emit('subtitled', updated)
-      if (converting) feedback.value = '已加入片库并添加字幕，服务器正在后台转换。'
+      if (converting) feedback.value = '已加入片库并添加字幕，服务器正在处理影片。'
     } catch (e) {
       error.value = e.message || '字幕上传失败，可稍后补传。'
       feedback.value = '影片已加入片库，可单独补传字幕。'
@@ -98,6 +101,15 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
     <form :key="formKey" class="panel upload-panel" @submit.prevent="upload">
       <div class="panel-heading"><h2>导入文件</h2></div>
       <FileDrop kind="video" :file="video" :disabled="progress !== null" :max-bytes="maxUploadBytes" @pick="picked('video', $event)" @error="error = $event"/>
+      <label><span class="field-label">视频编码</span>
+        <select v-model="hevcMode" :aria-describedby="encodingHintId" :disabled="progress !== null">
+          <option value="copy">自动（优先保留原编码）</option>
+          <option value="h264">统一输出 H.264</option>
+        </select>
+      </label>
+      <p class="sync-note" :id="encodingHintId">{{ hevcMode === 'copy'
+        ? 'H.265 和兼容的 H.264 视频直接保留，其他视频转为 H.264。'
+        : '兼容的 H.264 视频直接保留，其他视频转为 H.264。' }}</p>
       <FileDrop kind="subtitle" optional :file="subtitle" :disabled="progress !== null" @pick="picked('subtitle', $event)" @error="error = $event"/>
       <p class="error" v-if="movieIssue || error" role="alert"><CircleAlert :size="17"/>{{ movieIssue || error }}</p>
       <button class="primary upload-btn" :disabled="!canUpload">

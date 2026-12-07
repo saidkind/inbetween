@@ -6,7 +6,7 @@ defineProps({ status: String })
 <template>
   <span v-if="status === 'processing' || status === 'failed'" class="conversion-stamp" :class="{ failed: status === 'failed' }">
     <component :is="status === 'failed' ? CircleAlert : Hourglass" :size="12" aria-hidden="true"/>
-    {{ status === 'failed' ? '转换失败' : '转换中' }}
+    {{ status === 'failed' ? '处理失败' : '处理中' }}
   </span>
 </template>
 

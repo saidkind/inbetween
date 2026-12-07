@@ -95,8 +95,8 @@ function subtitleAdded(movie) {
         <div v-show="expanded === entry.id" :id="'file-' + entry.id" class="library-file">
           <dl><dt>原始文件名</dt><dd>{{ entry.filename }}</dd>
             <template v-if="entry.subtitleName"><dt>字幕文件</dt><dd>{{ entry.subtitleName }}</dd></template>
-            <template v-if="entry.status === 'processing'"><dt>状态</dt><dd>服务器正在转换为可播放的 MP4，完成后即可放映。</dd></template>
-            <template v-if="entry.status === 'failed'"><dt>状态</dt><dd>转换失败：{{ entry.error }}</dd></template>
+            <template v-if="entry.status === 'processing'"><dt>状态</dt><dd>影片正在处理，完成后即可放映。</dd></template>
+            <template v-if="entry.status === 'failed'"><dt>状态</dt><dd>处理失败：{{ entry.error }}</dd></template>
           </dl>
           <DeleteItem v-if="canManage" :endpoint="'/api/movies/' + entry.id" label="删除影片" :name="entry.filename" consequence="影片和外挂字幕将永久删除，正在放映它的房间会停止播放并可重新选电影。" @deleted="emit('delete', entry.id)"/>
         </div>
