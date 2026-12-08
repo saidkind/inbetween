@@ -2,7 +2,7 @@ import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { apiFetch, checkSession } from '../shared/session.js'
 import { attachStream } from './useStreamPlayback.js'
 
-export function useRoomPlayback(base, movie, { onMovieChange, onDeleted }) {
+export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted }) {
   const player = ref(null)
   const duration = ref(0)
   const elapsed = ref(0)
@@ -92,30 +92,16 @@ export function useRoomPlayback(base, movie, { onMovieChange, onDeleted }) {
       command('seek', t)
     }
   }
-  // The fragmented rendition buffers minutes ahead; when it is missing or the
-  // browser cannot take it, the plain video source keeps working unchanged.
-  let stream = null
-  async function attachFilmStream() {
-    const video = player.value
-    if (!video || disposed || !movie.value) return
-    stream?.dispose()
-    stream = null
-    const handle = await attachStream({
-      video,
-      base,
-      onFallback: () => {
-        if (disposed || !player.value) return
-        player.value.src = base + '/video'
-        player.value.load()
-      },
+  watch([player, movieBase], ([video, filmBase], _, onCleanup) => {
+    if (!video || !filmBase) return
+    const dispose = attachStream(video, filmBase, () => {
+      mediaError.value = ''
+      video.src = filmBase + '/video'
+      video.load()
     })
-    if (handle && !disposed) stream = handle
-  }
-  watch(() => movie.value?.id, (id, previous) => {
-    if (id && id !== previous) attachFilmStream()
+    if (dispose) onCleanup(dispose)
   }, { flush: 'post' })
   onMounted(() => {
-    attachFilmStream()
     source = new EventSource(base + '/events')
     source.addEventListener('deleted', () => {
       source.close()
@@ -157,7 +143,6 @@ export function useRoomPlayback(base, movie, { onMovieChange, onDeleted }) {
   onBeforeUnmount(() => {
     disposed = true
     source?.close()
-    stream?.dispose()
   })
   return { player, duration, elapsed, draftTime, playing, connected, blocked, offset, viewerNames,
     error, mediaError, command, align, metadata, toggle, seek }

@@ -176,6 +176,13 @@ func (l library) resumeConversions() {
 		if err != nil {
 			continue
 		}
+		// Retry interrupted builds and failures from older FFmpeg settings on next use.
+		if m.playable() && (m.Stream == streamBuilding || m.Stream == streamFailed) {
+			m.Stream, m.StreamError = "", ""
+			if err := writeMovie(dir, m); err != nil {
+				log.Printf("resetting stream for %s: %v", m.ID, err)
+			}
+		}
 		if m.Status == movieReady {
 			// A restart can fall between publishing the movie and removing its upload.
 			if err := os.Remove(filepath.Join(dir, "source")); err != nil && !os.IsNotExist(err) {

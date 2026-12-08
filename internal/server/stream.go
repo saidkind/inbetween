@@ -3,11 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sync"
 
 	"inbetween/internal/httpx"
 	"inbetween/internal/media"
@@ -22,11 +22,7 @@ const (
 var validSegment = regexp.MustCompile(`^seg[0-9]{5}\.m4s$`)
 
 // One build per movie, and only one movie builds at a time on a slow disk.
-var (
-	streamMu   sync.Mutex
-	streamBusy = make(map[string]bool)
-	streamSlot = make(chan struct{}, 1)
-)
+var streamSlot = make(chan struct{}, 1)
 
 type streamView struct {
 	Status   string                `json:"status"`
@@ -35,24 +31,24 @@ type streamView struct {
 	Error    string                `json:"error,omitempty"`
 }
 
-func (l library) streamState(dir string, m movie) (streamView, bool) {
+func (l library) streamState(dir string, m movie) streamView {
 	switch m.Stream {
 	case streamReady:
 		data, err := os.ReadFile(filepath.Join(dir, "stream", "index.json"))
 		if err != nil {
-			return streamView{Status: streamFailed, Error: "分片索引丢失。"}, false
+			return streamView{Status: streamFailed, Error: "分片索引丢失。"}
 		}
 		var info media.StreamInfo
 		if err := json.Unmarshal(data, &info); err != nil {
-			return streamView{Status: streamFailed, Error: "分片索引损坏。"}, false
+			return streamView{Status: streamFailed, Error: "分片索引损坏。"}
 		}
-		return streamView{Status: streamReady, Codecs: info.Codecs, Segments: info.Segments}, true
+		return streamView{Status: streamReady, Codecs: info.Codecs, Segments: info.Segments}
 	case streamBuilding:
-		return streamView{Status: streamBuilding}, false
+		return streamView{Status: streamBuilding}
 	case streamFailed:
-		return streamView{Status: streamFailed, Error: m.StreamError}, false
+		return streamView{Status: streamFailed, Error: m.StreamError}
 	}
-	return streamView{Status: ""}, false
+	return streamView{Status: ""}
 }
 
 // streamInfo reports whether a fragmented rendition exists, starting the build
@@ -65,59 +61,58 @@ func (l library) streamInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := filepath.Join(l.dir, id)
-	m, err := readMovie(dir)
+	state, err := l.ensureStream(dir)
 	if err != nil {
-		http.NotFound(w, r)
+		if os.IsNotExist(err) {
+			http.NotFound(w, r)
+		} else {
+			httpx.Failure(w, err)
+		}
 		return
-	}
-	if !m.playable() {
-		httpx.Error(w, http.StatusConflict, "影片还没有准备好。")
-		return
-	}
-	state, complete := l.streamState(dir, m)
-	if !complete && state.Status == "" {
-		l.startStream(id, dir)
-		state = streamView{Status: streamBuilding}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, state)
 }
 
-func (l library) startStream(id, dir string) {
-	streamMu.Lock()
-	if streamBusy[id] {
-		streamMu.Unlock()
+func (l library) ensureStream(dir string) (streamView, error) {
+	movieUpdateMu.Lock()
+	defer movieUpdateMu.Unlock()
+	m, err := readMovie(dir)
+	if err != nil {
+		return streamView{}, err
+	}
+	if !m.playable() {
+		return streamView{}, httpx.Problem{Status: http.StatusConflict, Message: "影片还没有准备好。"}
+	}
+	if m.Stream != "" {
+		return l.streamState(dir, m), nil
+	}
+	m.Stream = streamBuilding
+	if err := writeMovie(dir, m); err != nil {
+		return streamView{}, err
+	}
+	go buildStream(dir)
+	return streamView{Status: streamBuilding}, nil
+}
+
+func buildStream(dir string) {
+	streamSlot <- struct{}{}
+	_, buildErr := media.PrepareStream(context.Background(), dir)
+	<-streamSlot
+
+	movieUpdateMu.Lock()
+	defer movieUpdateMu.Unlock()
+	m, err := readMovie(dir)
+	if err != nil {
 		return
 	}
-	streamBusy[id] = true
-	streamMu.Unlock()
-
-	if m, err := readMovie(dir); err == nil {
-		m.Stream = streamBuilding
-		_ = writeMovie(dir, m)
+	m.Stream, m.StreamError = streamReady, ""
+	if buildErr != nil {
+		m.Stream, m.StreamError = streamFailed, buildErr.Error()
 	}
-	go func() {
-		defer func() {
-			streamMu.Lock()
-			delete(streamBusy, id)
-			streamMu.Unlock()
-		}()
-		streamSlot <- struct{}{}
-		_, err := media.PrepareStream(context.Background(), dir)
-		<-streamSlot
-
-		m, readErr := readMovie(dir)
-		if readErr != nil {
-			return
-		}
-		if err != nil {
-			m.Stream, m.StreamError = streamFailed, err.Error()
-			_ = writeMovie(dir, m)
-			return
-		}
-		m.Stream, m.StreamError = streamReady, ""
-		_ = writeMovie(dir, m)
-	}()
+	if err := writeMovie(dir, m); err != nil {
+		log.Printf("publishing stream for %s: %v", m.ID, err)
+	}
 }
 
 func (l library) streamFile(w http.ResponseWriter, r *http.Request) {

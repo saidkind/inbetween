@@ -77,7 +77,7 @@ async function finishUpload() {
 }
 
 const { player, duration, elapsed, draftTime, playing, connected, blocked, offset, viewerNames,
-  error, mediaError, command, align, metadata, toggle, seek } = useRoomPlayback(base, movie, {
+  error, mediaError, command, align, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
   onDeleted: () => emit('deleted'),
   onMovieChange(nextMovie) {
     subtitleFailed.value = false

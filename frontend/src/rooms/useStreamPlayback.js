@@ -1,8 +1,4 @@
-// Progressive <video> playback keeps only about 50 seconds ahead of the
-// playhead: the browser decides that, not the page. Playing the fragmented
-// rendition through Media Source Extensions lets us keep minutes buffered
-// instead, which is what survives a shaky connection.
-
+// Fetch whole fragments until the start of the next one is over five minutes ahead.
 const AHEAD_SECONDS = 300
 const BEHIND_SECONDS = 60
 
@@ -15,156 +11,189 @@ export function streamEnabled() {
   }
 }
 
-const segmentUrl = (base, index) => base + '/stream/seg' + String(index).padStart(5, '0') + '.m4s'
-
-// Returns null when the server has no fragmented rendition or the browser cannot
-// take it; the caller then stays on the plain video source.
-export async function attachStream({ video, base, onFallback }) {
-  if (!streamEnabled() || !window.MediaSource) return null
-  let info
-  try {
-    const response = await fetch(base + '/stream', { credentials: 'same-origin' })
-    if (!response.ok) return null
-    info = await response.json()
-  } catch {
-    return null
-  }
-  if (!info || info.status !== 'ready' || !Array.isArray(info.segments) || !info.segments.length) return null
-  const mime = 'video/mp4; codecs="' + info.codecs + '"'
-  if (!MediaSource.isTypeSupported(mime)) return null
-
-  const starts = []
-  let total = 0
-  for (const segment of info.segments) {
-    starts.push(total)
-    total += segment.d
-  }
-
-  let source = null
-  let buffer = null
-  let objectUrl = ''
-  let next = 0
-  let inflight = false
-  let disposed = false
-  let tryAgain = 0
-
-  const segmentAt = time => {
-    for (let i = starts.length - 1; i >= 0; i -= 1) {
-      if (starts[i] <= time) return i
+function updateBuffer(buffer, operation, signal) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      buffer.removeEventListener('updateend', done)
+      buffer.removeEventListener('error', failed)
+      signal.removeEventListener('abort', failed)
     }
-    return 0
-  }
-  const covered = time => {
-    const ranges = video.buffered
-    for (let i = 0; i < ranges.length; i += 1) {
-      if (time >= ranges.start(i) - 0.1 && time <= ranges.end(i) - 0.1) return true
-    }
-    return false
-  }
-
-  function giveUp(reason) {
-    if (disposed) return
-    disposed = true
-    console.warn('stream playback unavailable:', reason)
-    onFallback?.(reason)
-  }
-
-  function append(data) {
-    return new Promise((resolve, reject) => {
-      const done = () => {
-        buffer.removeEventListener('updateend', done)
-        buffer.removeEventListener('error', failed)
-        resolve()
-      }
-      const failed = () => {
-        buffer.removeEventListener('updateend', done)
-        buffer.removeEventListener('error', failed)
-        reject(new Error('append failed'))
-      }
-      buffer.addEventListener('updateend', done)
-      buffer.addEventListener('error', failed)
-      buffer.appendBuffer(data)
-    })
-  }
-
-  async function pump() {
-    if (disposed || !buffer || inflight || buffer.updating) return
-    if (next >= starts.length || starts[next] > video.currentTime + AHEAD_SECONDS) return
-    inflight = true
-    const index = next
-    try {
-      const response = await fetch(segmentUrl(base, index), { credentials: 'same-origin' })
-      if (!response.ok) throw new Error('segment ' + index)
-      const data = await response.arrayBuffer()
-      if (disposed) return
-      await append(data)
-      next = index + 1
-    } catch (e) {
-      giveUp(e.message)
-      return
-    } finally {
-      inflight = false
-    }
-    if (disposed) return
-    evict()
-    pump()
-  }
-
-  function evict() {
-    if (!buffer || buffer.updating || !buffer.buffered.length) return
-    const keepFrom = video.currentTime - BEHIND_SECONDS
-    if (keepFrom <= 0) return
-    const start = buffer.buffered.start(0)
-    if (start + 5 < keepFrom) {
-      try { buffer.remove(start, keepFrom) } catch { /* already gone */ }
-    }
-  }
-
-  function restartAt(time) {
-    next = segmentAt(time)
-    try { buffer.abort() } catch { /* nothing pending */ }
-    pump()
-  }
-
-  video.addEventListener('seeking', () => {
-    if (disposed || !buffer || buffer.updating) return
-    if (!covered(video.currentTime)) restartAt(video.currentTime)
+    const done = () => { cleanup(); resolve() }
+    const failed = () => { cleanup(); reject(new Error('stream buffer interrupted')) }
+    signal.addEventListener('abort', failed, { once: true })
+    buffer.addEventListener('updateend', done, { once: true })
+    buffer.addEventListener('error', failed, { once: true })
+    try { operation() } catch (err) { cleanup(); reject(err) }
   })
-  video.addEventListener('timeupdate', () => { if (!disposed) pump() })
-  video.addEventListener('error', () => giveUp('media error'))
+}
 
-  try {
+// The normal MP4 stays available while the server prepares the first set of fragments.
+export function attachStream(video, movieBase, onFallback) {
+  if (!streamEnabled() || !window.MediaSource) return
+  const url = movieBase + '/stream'
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer, objectUrl, source, buffer
+  const starts = []
+  let next = 0
+  let appending = false
+  let downloading = false
+  let quotaRetryAt = 0
+  let retryTimer
+  // Keep overflow as compressed blobs until the browser has room to append them.
+  // Only this player holds them, and only inside its five-minute lookahead.
+  const pending = new Map()
+
+  function dispose() {
+    controller.abort()
+    clearTimeout(timer)
+    clearTimeout(retryTimer)
+    pending.clear()
+    delete video.dataset.stream
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+  }
+
+  function fallback(error) {
+    if (signal.aborted) return
+    dispose()
+    if (objectUrl) {
+      console.warn('stream playback unavailable:', error)
+      onFallback()
+    }
+  }
+
+  async function get(path) {
+    const response = await fetch(path, { signal, credentials: 'same-origin' })
+    if (!response.ok) {
+      const error = new Error('stream request returned ' + response.status)
+      error.status = response.status
+      throw error
+    }
+    return response
+  }
+
+  function reposition() {
+    let time = video.currentTime
+    const ranges = video.buffered
+    let atBufferEnd = false
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= time && time < ranges.end(i)) {
+        time = ranges.end(i)
+        atBufferEnd = true
+        break
+      }
+    }
+    // Audio and video can end a few frames either side of the playlist boundary.
+    if (!atBufferEnd || Math.abs((starts[next] ?? source.duration) - time) > 0.25) {
+      next = Math.max(0, starts.findLastIndex(start => start <= time + (atBufferEnd ? 0.15 : 0)))
+    }
+    for (const index of pending.keys()) {
+      if (index < next || starts[index] > video.currentTime + AHEAD_SECONDS) pending.delete(index)
+    }
+    quotaRetryAt = 0
+    pump()
+  }
+
+  async function download() {
+    if (downloading || retryTimer || signal.aborted) return
+    downloading = true
+    try {
+      while (!signal.aborted) {
+        let index = next
+        while (pending.has(index)) index++
+        if (index >= starts.length || starts[index] > video.currentTime + AHEAD_SECONDS) break
+        const file = '/seg' + String(index).padStart(5, '0') + '.m4s'
+        const data = await (await get(url + file)).blob()
+        if (signal.aborted) return
+        if (index >= next && starts[index] <= video.currentTime + AHEAD_SECONDS) {
+          pending.set(index, data)
+          appendPending()
+        }
+      }
+    } catch (err) {
+      if (signal.aborted) return
+      if (err.status >= 400 && err.status < 500) fallback(err)
+      else retryTimer = setTimeout(() => { retryTimer = null; download() }, 2000)
+    } finally {
+      downloading = false
+    }
+  }
+
+  async function appendPending() {
+    if (appending || signal.aborted || video.currentTime < quotaRetryAt) return
+    appending = true
+    try {
+      while (pending.has(next) && !signal.aborted) {
+        const index = next
+        const keepFrom = video.currentTime - (quotaRetryAt ? 2 : BEHIND_SECONDS)
+        if (buffer.buffered.length && buffer.buffered.start(0) + 6 < keepFrom) {
+          await updateBuffer(buffer, () => buffer.remove(0, keepFrom), signal)
+        }
+        if (index !== next || signal.aborted) continue
+        const data = await pending.get(index).arrayBuffer()
+        if (index !== next || signal.aborted) continue
+        await updateBuffer(buffer, () => buffer.appendBuffer(data), signal)
+        pending.delete(index)
+        if (next === index) next++
+        quotaRetryAt = 0
+      }
+      if (!signal.aborted && next === starts.length && source.readyState === 'open') source.endOfStream()
+    } catch (err) {
+      if (err.name === 'QuotaExceededError') quotaRetryAt = video.currentTime + 1
+      else fallback(err)
+    } finally {
+      appending = false
+    }
+  }
+
+  function pump() {
+    download()
+    appendPending()
+  }
+
+  function openStream(info, mime) {
+    const total = info.segments.reduce((time, segment) => {
+      starts.push(time)
+      return time + segment.d
+    }, 0)
     source = new MediaSource()
     objectUrl = URL.createObjectURL(source)
+    source.addEventListener('sourceopen', async () => {
+      clearTimeout(timer)
+      try {
+        const init = await (await get(url + '/init')).arrayBuffer()
+        if (signal.aborted) return
+        const sb = source.addSourceBuffer(mime)
+        source.duration = total
+        await updateBuffer(sb, () => sb.appendBuffer(init), signal)
+        if (signal.aborted) return
+        buffer = sb
+        video.dataset.stream = 'on'
+        video.addEventListener('seeking', reposition, { signal })
+        video.addEventListener('timeupdate', pump, { signal })
+        reposition()
+      } catch (err) { fallback(err) }
+    }, { once: true, signal })
+    timer = setTimeout(() => fallback('sourceopen timeout'), 10000)
+    video.addEventListener('error', () => fallback('media error'), { signal })
     video.src = objectUrl
-    await new Promise((resolve, reject) => {
-      source.addEventListener('sourceopen', resolve, { once: true })
-      setTimeout(() => reject(new Error('sourceopen timeout')), 10000)
-    })
-    buffer = source.addSourceBuffer(mime)
-    buffer.mode = 'segments'
-    try { source.duration = total } catch { /* Chrome settles it after the first append */ }
-    const init = await fetch(base + '/stream/init', { credentials: 'same-origin' })
-    if (!init.ok) throw new Error('init segment')
-    await append(await init.arrayBuffer())
-    const at = video.currentTime || 0
-    next = segmentAt(at)
-    video.dataset.stream = 'on'
-    pump()
-  } catch (e) {
-    clearTimeout(tryAgain)
-    giveUp(e.message)
-    return null
   }
 
-  return {
-    dispose() {
-      disposed = true
-      try { buffer?.abort() } catch { /* already gone */ }
-      if (source?.readyState === 'open') {
-        try { source.endOfStream() } catch { /* already closed */ }
+  async function checkStream() {
+    try {
+      const info = await (await get(url)).json()
+      if (signal.aborted) return
+      if (info.status === 'building') {
+        timer = setTimeout(checkStream, 2000)
+        return
       }
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    },
+      const mime = 'video/mp4; codecs="' + info.codecs + '"'
+      if (info.status === 'ready' && info.segments?.length && MediaSource.isTypeSupported(mime)) {
+        openStream(info, mime)
+      }
+    } catch (err) { fallback(err) }
   }
+
+  checkStream()
+  return dispose
 }

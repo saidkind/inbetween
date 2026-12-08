@@ -145,3 +145,29 @@ func TestFailedPairLeavesLibraryEmpty(t *testing.T) {
 		t.Fatalf("failed upload returned %d, library entries %v, error %v", rec.Code, files, err)
 	}
 }
+
+func TestResumeStreamState(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{streamFailed, ""}, {streamBuilding, ""}, {streamReady, streamReady},
+	} {
+		t.Run(tc.before, func(t *testing.T) {
+			l := library{dir: t.TempDir()}
+			m := movie{ID: strings.Repeat("a", 32), Status: movieReady, Stream: tc.before}
+			if tc.before == streamFailed {
+				m.StreamError = "old init.mp4 path"
+			}
+			dir := filepath.Join(l.dir, m.ID)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeMovie(dir, m); err != nil {
+				t.Fatal(err)
+			}
+			l.resumeConversions()
+			got, err := readMovie(dir)
+			if err != nil || got.Stream != tc.after || got.StreamError != "" || !got.playable() {
+				t.Fatalf("movie after restart: %+v, %v", got, err)
+			}
+		})
+	}
+}
