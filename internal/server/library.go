@@ -8,6 +8,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"inbetween/shared/formats"
 )
 
 type subtitleInfo struct {
@@ -25,12 +27,13 @@ const (
 
 type movie struct {
 	subtitleInfo
-	ID        string `json:"id"`
-	VideoName string `json:"videoName"`
+	Tracks    []subtitleTrack `json:"subtitleTracks,omitempty"`
+	ID        string          `json:"id"`
+	VideoName string          `json:"videoName"`
 	// Jobs saved before this option was introduced always produced H.264.
-	KeepHEVC  bool      `json:"keepHEVC,omitempty"`
-	Status    string    `json:"status,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	KeepHEVC bool   `json:"keepHEVC,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Error    string `json:"error,omitempty"`
 	// The fragmented rendition used for ahead-of-playhead buffering.
 	Stream      string    `json:"stream,omitempty"`
 	StreamError string    `json:"streamError,omitempty"`
@@ -60,8 +63,38 @@ func readMovie(dir string) (movie, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "movie.json"))
 	if err == nil {
 		err = json.Unmarshal(data, &m)
+		m.includeOriginalSubtitle()
 	}
 	return m, err
+}
+
+type subtitleTrack struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+// Existing libraries and combined movie uploads keep their first track in the movie directory.
+func (m *movie) includeOriginalSubtitle() {
+	if len(m.Tracks) == 0 && m.SubtitleName != "" {
+		kind := m.SubtitleKind
+		if kind == "" {
+			kind = formats.Subtitle(m.SubtitleName)
+		}
+		if kind == "" {
+			kind = "vtt"
+		}
+		m.Tracks = []subtitleTrack{{ID: "original", Name: m.SubtitleName, Kind: kind}}
+	}
+}
+
+func (m movie) track(id string) (subtitleTrack, bool) {
+	for _, t := range m.Tracks {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return subtitleTrack{}, false
 }
 
 // Readers may list the library while a conversion updates the status, so the

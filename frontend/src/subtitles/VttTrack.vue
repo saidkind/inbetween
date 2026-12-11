@@ -3,7 +3,7 @@ import { apiFetch } from '../shared/session.js'
 import { applySrtAlignment } from './srtAlignment.js'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-const props = defineProps({ src: String, offset: Number, srt: Boolean })
+const props = defineProps({ src: String, label: String, offset: Number, srt: Boolean })
 const emit = defineEmits(['error'])
 const url = ref('')
 const request = new AbortController()
@@ -44,5 +44,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <track v-if="url" kind="subtitles" label="上传的字幕" :src="url" default @load="loaded" @error="emit('error')">
+  <track v-if="url" kind="subtitles" :label="label" :src="url" default @load="loaded" @error="emit('error')">
 </template>

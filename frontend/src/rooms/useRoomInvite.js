@@ -1,5 +1,6 @@
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { apiFetch } from '../shared/session.js'
+import { settings, loadSettings } from '../shared/settings.js'
 
 export function useRoomInvite(roomId, onError) {
   const sharing = ref(false)
@@ -12,9 +13,15 @@ export function useRoomInvite(roomId, onError) {
     }
     return location.origin
   }
-  const invite = new URL('/#room/' + roomId, invitationOrigin(import.meta.env.VITE_PUBLIC_ORIGIN))
-  const localInvite = ['localhost', '127.0.0.1', '[::1]'].includes(invite.hostname)
-  const shareUrl = ref(invite.href)
+  const invite = computed(() => new URL('/#room/' + roomId,
+    invitationOrigin(settings.value.roomOrigin || import.meta.env.VITE_PUBLIC_ORIGIN)))
+  const localInvite = computed(() => ['localhost', '127.0.0.1', '[::1]'].includes(invite.value.hostname))
+  const lanHost = ref('')
+  const shareUrl = computed(() => {
+    const url = new URL(invite.value.href)
+    if (localInvite.value && lanHost.value) url.hostname = lanHost.value
+    return url.href
+  })
   const copied = ref(false)
   const copyInput = ref(null)
   let copyTimer
@@ -30,14 +37,11 @@ export function useRoomInvite(roomId, onError) {
     } catch { onError('请选中并手动复制放映链接。') }
   }
   onMounted(async () => {
-    if (localInvite) {
+    await loadSettings()
+    if (localInvite.value) {
       try {
         const hosts = await (await apiFetch('/api/connection')).json()
-        if (hosts.length) {
-          const url = new URL(invite)
-          url.hostname = hosts[0]
-          shareUrl.value = url.href
-        }
+        if (hosts.length) lanHost.value = hosts[0]
       } catch { /* The current URL remains available. */ }
     }
   })

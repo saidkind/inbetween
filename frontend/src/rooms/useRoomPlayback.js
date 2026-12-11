@@ -1,8 +1,8 @@
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { apiFetch, checkSession } from '../shared/session.js'
-import { attachStream } from './useStreamPlayback.js'
+import { attachMoviePlayback } from './attachMoviePlayback.js'
 
-export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted }) {
+export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted, initialSubtitleId }) {
   const player = ref(null)
   const duration = ref(0)
   const elapsed = ref(0)
@@ -11,10 +11,13 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   const connected = ref(false)
   const blocked = ref(false)
   const offset = ref(0)
+  const subtitleId = ref(initialSubtitleId || '')
   const viewerNames = ref(null)
   const error = ref('')
   const mediaError = ref('')
-  let source, snapshot, receivedAt
+  const mediaRoute = ref('checking')
+  const directOrigin = ref('')
+  let source, snapshot, receivedAt, activePlayback
   let queue = Promise.resolve()
   let disposed = false
 
@@ -22,11 +25,17 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     if (!connected.value) return
     const movieId = movie.value?.id
     if (!movieId) return
+    const payload = { action, movieId }
+    if (action === 'subtitle') payload.subtitleId = value
+    else {
+      payload.value = value
+      if (action === 'shift' || action === 'offset') payload.subtitleId = subtitleId.value
+    }
     queue = queue.then(async () => {
       if (disposed || movie.value?.id !== movieId) return
       const r = await apiFetch(base + '/control', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({action, value, movieId}),
+        body: JSON.stringify(payload),
       })
       if (!r.ok) throw new Error()
       error.value = ''
@@ -46,7 +55,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   }
   function align(force = false) {
     const v = player.value
-    if (!v || !snapshot || !connected.value || !duration.value) return
+    if (!v || v.readyState < 1 || !snapshot || !connected.value || !duration.value) return
     const target = targetPosition()
     const drift = target - v.currentTime
     if (force || Math.abs(drift) > (snapshot.playing ? 0.35 : 0.03)) {
@@ -94,12 +103,12 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   }
   watch([player, movieBase], ([video, filmBase], _, onCleanup) => {
     if (!video || !filmBase) return
-    const dispose = attachStream(video, filmBase, () => {
-      mediaError.value = ''
-      video.src = filmBase + '/video'
-      video.load()
-    })
-    if (dispose) onCleanup(dispose)
+    activePlayback = attachMoviePlayback(video, filmBase,
+      (route, origin) => { mediaRoute.value = route; directOrigin.value = origin || '' },
+      () => { mediaError.value = '' },
+      () => { mediaError.value = '无法读取影片，请确认此浏览器支持影片的编码。' },
+    )
+    onCleanup(() => { activePlayback.dispose(); activePlayback = null })
   }, { flush: 'post' })
   onMounted(() => {
     source = new EventSource(base + '/events')
@@ -122,6 +131,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
         blocked.value = false
         onMovieChange(next.movie)
       }
+      subtitleId.value = next.subtitleId || ''
       movie.value = next.movie
       snapshot = next
       receivedAt = performance.now()
@@ -144,6 +154,6 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     disposed = true
     source?.close()
   })
-  return { player, duration, elapsed, draftTime, playing, connected, blocked, offset, viewerNames,
-    error, mediaError, command, align, metadata, toggle, seek }
+  return { player, duration, elapsed, draftTime, playing, connected, blocked, offset, subtitleId, viewerNames,
+    error, mediaError, mediaRoute, directOrigin, inspectDirect: () => activePlayback?.inspectDirect(), command, align, metadata, toggle, seek }
 }

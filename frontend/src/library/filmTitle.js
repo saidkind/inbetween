@@ -1,3 +1,5 @@
+import { subtitleTracks } from '../subtitles/subtitleTracks.js'
+
 // Keep ordinary filenames intact. Only strip a release suffix that begins with a known format.
 export function filmTitle(filename) {
   const stem = filename.replace(/\.[a-z0-9]{2,5}$/i, '')
@@ -22,8 +24,9 @@ export function catalogEntry(movie) {
   const resolution = filename.match(/(?:^|[\s._(\[-])(\d{3,4}[pi])(?=$|[\s._)\]-])/i)?.[1].toLowerCase()
   const source = filename.match(/(?:^|[\s._(\[-])(WEB[. -]?DL|WEBRip|Blu[. -]?Ray|REMUX|BDRip|BRRip|修复版)(?=$|[\s._)\]-])/i)?.[1]
   const version = [resolution, source && (sourceNames[source.toLowerCase().replace(/[. -]/g, '')] || source), extension].filter(Boolean).join(' · ')
-  const subtitle = movie.subtitleName?.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || (movie.subtitleName ? '已配字幕' : '暂无')
+  const tracks = subtitleTracks(movie)
+  const subtitle = tracks.length > 1 ? tracks.length + ' 份字幕' : movie.subtitleName?.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || (movie.subtitleName ? '已配字幕' : '暂无')
   const status = movie.status || ''
-  return { id: movie.id, filename, title, year, version, subtitle, added: Date.parse(movie.createdAt) || 0,
+  return { id: movie.id, filename, title, year, version, subtitle, tracks, added: Date.parse(movie.createdAt) || 0,
     status, error: movie.error || '', playable: status !== 'processing' && status !== 'failed' }
 }

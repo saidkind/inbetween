@@ -36,9 +36,13 @@ func (a *Service) session(r *http.Request) (sessionInfo, error) {
 	if err != nil {
 		return s, sql.ErrNoRows
 	}
-	s.hash = sha256.Sum256(token)
+	return a.sessionByHash(r, sha256.Sum256(token))
+}
+
+func (a *Service) sessionByHash(r *http.Request, hash [32]byte) (sessionInfo, error) {
+	s := sessionInfo{hash: hash}
 	var expires int64
-	err = a.db.QueryRowContext(r.Context(), `SELECT u.id,u.username,u.role,s.expires,COALESCE(p.nickname,''),COALESCE(p.avatar_url,'')
+	err := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.username,u.role,s.expires,COALESCE(p.nickname,''),COALESCE(p.avatar_url,'')
         FROM sessions s JOIN account_access u ON u.id=s.user_id LEFT JOIN user_profiles p ON p.user_id=u.id
         WHERE token_hash=? AND expires>? AND u.id NOT IN (SELECT user_id FROM disabled_users)`, s.hash[:], time.Now().Unix()).Scan(&s.User.ID, &s.User.Username, &s.User.Role, &expires, &s.User.Nickname, &s.User.AvatarURL)
 	s.expires = time.Unix(expires, 0)
@@ -46,10 +50,14 @@ func (a *Service) session(r *http.Request) (sessionInfo, error) {
 }
 
 func (a *Service) Protect(next http.Handler) http.Handler {
+	return a.protect(next, a.session)
+}
+
+func (a *Service) protect(next http.Handler, resolve func(*http.Request) (sessionInfo, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Register the request atomically with validation so logout also terminates open streams.
 		a.mu.Lock()
-		s, err := a.session(r)
+		s, err := resolve(r)
 		if err != nil {
 			a.mu.Unlock()
 			if !errors.Is(err, sql.ErrNoRows) {

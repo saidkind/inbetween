@@ -13,6 +13,10 @@ import (
 )
 
 func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.Handler, error) {
+	return NewRoomHandler(db, accounts, dataDir, web, nil, "")
+}
+
+func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, direct *DirectMedia, publicOrigin string) (http.Handler, error) {
 	store, err := settings.Open(db)
 	if err != nil {
 		return nil, err
@@ -22,12 +26,14 @@ func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.H
 	// the library is served, so no movie stays stuck as "processing".
 	l.resumeConversions()
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/movies/{id}/direct", direct.issue)
 	mux.HandleFunc("GET /api/movies", l.list)
 	mux.HandleFunc("POST /api/movies", l.upload)
 	mux.HandleFunc("GET /api/movies/{id}/{kind}", l.media)
+	mux.HandleFunc("GET /api/movies/{id}/subtitles/{track}", l.subtitleFile)
 	mux.HandleFunc("GET /api/movies/{id}/stream", l.streamInfo)
 	mux.HandleFunc("GET /api/movies/{id}/stream/{file}", l.streamFile)
-	settingsAPI := serverSettings{store: store}
+	settingsAPI := serverSettings{store: store, roomOrigin: publicOrigin}
 	mux.HandleFunc("GET /api/settings", settingsAPI.read)
 	mux.HandleFunc("PUT /api/admin/settings", auth.RequireAdmin(settingsAPI.update))
 	rooms, err := openScreenings(db, l)

@@ -3,7 +3,7 @@ import { apiFetch } from '../shared/session.js'
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { withScriptResolution } from './assResolution.js'
 
-const props = defineProps({ video: HTMLVideoElement, base: String, kind: String, offset: Number, scale: Number })
+const props = defineProps({ video: HTMLVideoElement, src: String, kind: String, offset: Number, scale: Number })
 const emit = defineEmits(['error'])
 const container = ref(null)
 const canvas = ref(null)
@@ -21,7 +21,7 @@ onMounted(async () => {
   try {
     if (props.kind === 'ass') {
       const [{ default: ASS }, response] = await Promise.all([
-        import('assjs'), apiFetch(props.base + '/styled', { signal: abort.signal }),
+        import('assjs'), apiFetch(props.src, { signal: abort.signal }),
       ])
       if (!response.ok) throw new Error('subtitle unavailable')
       const script = await response.text()
@@ -50,7 +50,7 @@ onMounted(async () => {
       if (abort.signal.aborted) return
       bitmap = new PgsRenderer({
         video: props.video, canvas: canvas.value, workerUrl,
-        subUrl: new URL(props.base + '/pgs', location.href).href,
+        subUrl: new URL(props.src, location.href).href,
       })
       await bitmap.ready
     }

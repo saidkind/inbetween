@@ -53,7 +53,7 @@ func recoverMovieDeletions(db *sql.DB, l library) error {
 		if !ok || !validID.MatchString(id) || !entry.IsDir() {
 			continue
 		}
-		if _, err = db.Exec("UPDATE screening_rooms SET movie_id='' WHERE movie_id=?", id); err != nil {
+		if _, err = db.Exec("UPDATE screening_rooms SET movie_id='',subtitle_id='' WHERE movie_id=?", id); err != nil {
 			return err
 		}
 		cleanupDeletedMovie(filepath.Join(l.dir, entry.Name()))
@@ -86,7 +86,7 @@ func (s *screenings) deleteMovie(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if _, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET movie_id='' WHERE movie_id=?", id); err != nil {
+	if _, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET movie_id='',subtitle_id='' WHERE movie_id=?", id); err != nil {
 		restoreErr := os.Rename(hidden, dir)
 		s.mu.Unlock()
 		httpx.Failure(w, errors.Join(err, restoreErr))

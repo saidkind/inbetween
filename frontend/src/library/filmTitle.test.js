@@ -35,3 +35,13 @@ test('conversion state survives the catalog mapping', () => {
   assert.equal(failed.error, '文件损坏')
   assert.equal(catalogEntry({ id: 'c', videoName: 'old.mkv' }).status, '')
 })
+
+test('catalog lists different versions of the same subtitle filename', () => {
+  const entry = catalogEntry({ videoName: 'film.mp4', subtitleTracks: [
+    { id: 'a', name: '中文.srt', kind: 'vtt' },
+    { id: 'b', name: 'English.ass', kind: 'ass' },
+    { id: 'c', name: '中文.srt', kind: 'vtt' },
+  ] })
+  assert.equal(entry.subtitle, '3 份字幕')
+  assert.deepEqual(entry.tracks.map(t => t.label), ['中文.srt', 'English.ass', '中文.srt（版本 2）'])
+})

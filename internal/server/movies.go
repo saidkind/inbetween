@@ -15,7 +15,6 @@ import (
 
 	"inbetween/internal/httpx"
 	"inbetween/internal/media"
-	"inbetween/shared/formats"
 )
 
 func (l library) list(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +38,7 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, err)
 		return
 	}
-	// The body also carries at most one subtitle file and the multipart framing.
+	// Keep the existing total request budget for combined uploads; additional tracks can also be sent separately.
 	r.Body = http.MaxBytesReader(w, r.Body, limit+media.MaxPGSBytes+(128<<10))
 	reader, err := r.MultipartReader()
 	if err != nil {
@@ -72,12 +71,18 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		case part.FormName() == "video" && m.VideoName == "" && name != ".":
 			m.VideoName = name
 			err = media.SaveMovie(filepath.Join(stage, "source"), name, part, limit)
-		case part.FormName() == "subtitle" && m.SubtitleName == "" && name != ".":
-			m.SubtitleName = name
-			m.SubtitleKind = formats.Subtitle(name)
-			err = media.SaveSubtitle(r.Context(), stage, name, part)
+		case part.FormName() == "subtitle" && name != ".":
+			folder := filepath.Join(stage, ".incoming-subtitle")
+			if err = os.Mkdir(folder, 0700); err == nil {
+				var track subtitleTrack
+				track, err = decodeTrack(r.Context(), folder, name, part)
+				if err == nil {
+					_, err = m.installTrack(folder, stage, track)
+				}
+				os.RemoveAll(folder)
+			}
 		default:
-			err = httpx.InputError("每次可上传一部电影和最多一份字幕。")
+			err = httpx.InputError("请选择一部电影，可附带多份字幕。")
 		}
 		if err != nil {
 			var tooLarge *http.MaxBytesError

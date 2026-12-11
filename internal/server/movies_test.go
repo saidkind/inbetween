@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -63,11 +64,17 @@ func TestDamagedClusterIsRejectedInTheBackground(t *testing.T) {
 	video.Write(data)
 	sub, _ := form.CreateFormFile("subtitle", "dialog.srt")
 	io.WriteString(sub, "1\n00:00:00,000 --> 00:00:01,000\nText")
+	second, _ := form.CreateFormFile("subtitle", "another.vtt")
+	io.WriteString(second, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nAlternate")
 	form.Close()
 	r := httptest.NewRequest("POST", "/api/movies", &body)
 	r.Header.Set("Content-Type", form.FormDataContentType())
 	w := httptest.NewRecorder()
 	l.upload(w, r)
+	var uploaded movie
+	if err := json.Unmarshal(w.Body.Bytes(), &uploaded); err != nil || len(uploaded.Tracks) != 2 {
+		t.Fatal("combined upload lost subtitles", err)
+	}
 	// The upload no longer waits for the conversion, so the damaged file is
 	// reported through the movie status instead of the response.
 	if w.Code != http.StatusCreated {

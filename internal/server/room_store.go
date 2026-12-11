@@ -44,6 +44,14 @@ func initializeRoomCatalog(db *sql.DB, l library) error {
 			return err
 		}
 	}
+	if version < 3 {
+		if _, err := tx.Exec("ALTER TABLE screening_rooms ADD COLUMN subtitle_id TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version=3"); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -86,7 +94,7 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 	if err := recoverMovieDeletions(db, l); err != nil {
 		return nil, err
 	}
-	rows, err := db.Query("SELECT id,name,movie_id,created_at FROM screening_rooms")
+	rows, err := db.Query("SELECT id,name,movie_id,created_at,subtitle_id FROM screening_rooms")
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +104,7 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 		rm := &room{viewers: make(map[chan struct{}]string), chatSubs: make(map[chan chatEvent]struct{})}
 		var movieID string
 		var ms int64
-		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms); err != nil {
+		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms, &rm.subtitleID); err != nil {
 			return nil, err
 		}
 		rm.createdAt = time.UnixMilli(ms).UTC()

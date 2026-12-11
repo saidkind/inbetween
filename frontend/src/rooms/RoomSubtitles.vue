@@ -4,10 +4,11 @@ import { Captions, RotateCcw, Minus, Plus } from 'lucide-vue-next'
 import SubtitleForm from '../subtitles/SubtitleForm.vue'
 import { SUBTITLE_SIZE_MAX, SUBTITLE_SIZE_MIN, SUBTITLE_SIZE_STEP } from '../subtitles/subtitleSize.js'
 
-const props = defineProps({ movie: { type: Object, required: true }, offset: Number, connected: Boolean, subtitleFailed: Boolean })
+const props = defineProps({ movie: { type: Object, required: true }, offset: Number, connected: Boolean, subtitleFailed: Boolean, tracks: { type: Array, required: true }, selectedId: String })
 const emit = defineEmits(['updated', 'clear-error', 'command'])
 const showSubtitles = defineModel({ type: Boolean, required: true })
 const size = defineModel('size', { type: Number, required: true })
+const uploadDetails = ref(null)
 const offsetInput = ref(String(props.offset))
 watch(() => props.offset, value => { offsetInput.value = String(value) })
 const formattedOffset = computed(() => (props.offset > 0 ? '+' : '') + props.offset.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + ' s')
@@ -19,9 +20,13 @@ function setOffset() {
 </script>
 <template>
   <section class="panel sync-panel">
-    <div class="panel-heading"><h2><Captions :size="20"/>{{ movie.subtitleName ? '字幕校准' : '补传字幕' }}</h2></div>
-    <SubtitleForm v-if="!movie.subtitleName" :key="movie.id" :movie-id="movie.id" @added="emit('updated', $event)"/>
-    <template v-else>
+    <div class="panel-heading"><h2><Captions :size="20"/>字幕</h2></div>
+    <template v-if="tracks.length">
+      <label class="room-track-picker"><span class="field-label">房间字幕</span>
+        <select :value="selectedId" :disabled="!connected || tracks.length < 2" @change="emit('command', 'subtitle', $event.target.value)">
+          <option v-for="track in tracks" :key="track.id" :value="track.id">{{ track.label }}</option>
+        </select>
+      </label>
       <label class="subtitle-switch"><input type="checkbox" v-model="showSubtitles" @change="emit('clear-error')">本机显示字幕</label>
       <p v-if="subtitleFailed" class="error" role="status">字幕加载失败，可关闭再开启字幕重试。</p>
       <div class="subtitle-size">
@@ -42,7 +47,11 @@ function setOffset() {
       </form>
       <button class="reset" :disabled="!connected || offset === 0" @click="emit('command', 'offset', 0)"><RotateCcw :size="14"/>恢复原始时间轴</button>
       </details>
-      <small class="sync-note">时间偏移会同步给房间里的所有人。</small>
+      <small class="sync-note">字幕选择和时间偏移会同步给房间里的所有人。</small>
     </template>
+    <details :key="movie.id" ref="uploadDetails" class="calibration-details" :open="!tracks.length">
+      <summary>添加字幕</summary>
+      <SubtitleForm :movie-id="movie.id" @added="emit('updated', $event)" @complete="uploadDetails.open = false"/>
+    </details>
   </section>
 </template>

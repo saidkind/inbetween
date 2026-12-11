@@ -2,13 +2,14 @@
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, reactive, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
-import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
+import { MonitorPlay, Captions, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
 import VttTrack from '../subtitles/VttTrack.vue'
 import { useSubtitleSize } from '../subtitles/useSubtitleSize.js'
 import MovieUpload from '../library/MovieUpload.vue'
+import { subtitleTracks } from '../subtitles/subtitleTracks.js'
 import RoomSubtitles from './RoomSubtitles.vue'
 import RoomChat from './RoomChat.vue'
 import ChatDanmaku from './ChatDanmaku.vue'
@@ -24,7 +25,7 @@ const props = defineProps({ room: {type:Object,required:true}, movies: {type:Arr
 const emit = defineEmits(['updated-movie','refresh-library','deleted'])
 const movie = ref(props.room.movie)
 const movieBase = computed(() => movie.value ? '/api/movies/' + movie.value.id : '')
-const overlayKind = computed(() => ['ass', 'pgs'].includes(movie.value?.subtitleKind) ? movie.value.subtitleKind : null)
+const tracks = computed(() => subtitleTracks(movie.value))
 const showSubtitles = ref(true)
 const subtitleFailed = ref(false)
 const base = '/api/rooms/' + props.room.id
@@ -76,8 +77,9 @@ async function finishUpload() {
   if (selected) uploading.value = false
 }
 
-const { player, duration, elapsed, draftTime, playing, connected, blocked, offset, viewerNames,
-  error, mediaError, command, align, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
+const { player, duration, elapsed, draftTime, playing, connected, blocked, offset, subtitleId, viewerNames,
+  error, mediaError, mediaRoute, directOrigin, inspectDirect, command, align, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
+  initialSubtitleId: props.room.subtitleId,
   onDeleted: () => emit('deleted'),
   onMovieChange(nextMovie) {
     subtitleFailed.value = false
@@ -87,9 +89,18 @@ const { player, duration, elapsed, draftTime, playing, connected, blocked, offse
     }
   },
 })
+const track = computed(() => tracks.value.find(t => t.id === subtitleId.value) || tracks.value[0])
+const trackURL = computed(() => track.value ? movieBase.value + '/subtitles/' + track.value.id : '')
+watch(trackURL, () => { subtitleFailed.value = false })
 const { sharing, localInvite, shareUrl, copied, copyInput, copyLink } =
   useRoomInvite(props.room.id, message => { error.value = message })
 const { size: subtitleSize } = useSubtitleSize(player)
+const routeLabels = {
+  checking: { label: '检测线路…', detail: '正在检查本机到影片服务器的 IPv6 连接' },
+  direct: { label: 'IPv6 直连', detail: '影片通过 IPv6 直接加载' },
+  server: { label: '服务器', detail: '影片通过当前放映室入口加载' },
+  fallback: { label: '服务器', detail: 'IPv6 直连不可用，影片已切回当前放映室入口' },
+}
 const screen = ref(null)
 const playerMode = ref('inline')
 const floating = computed(() => playerMode.value === 'floating')
@@ -216,6 +227,8 @@ onBeforeUnmount(() => {
     <div class="room-heading-copy"><h1>{{ room.name }}</h1>
       <div class="room-subline"><RoomViewers role="status" :names="connected ? viewerNames : null" :username="username"/>
         <span v-if="movie" :title="movie.videoName">当前影片 · {{ filmTitle(movie.videoName) }}</span>
+        <a v-if="movie && mediaRoute === 'fallback' && directOrigin" :href="directOrigin" target="_blank" rel="noopener noreferrer"
+          @click="inspectDirect" title="在新标签页检查直连地址，返回房间后会自动重试。">检查直连 ↗</a>
       </div>
     </div>
     <div class="form-actions"><button v-if="movie" class="secondary" aria-haspopup="dialog" @click="openPicker"><Clapperboard :size="16"/>更换影片</button>
@@ -246,12 +259,12 @@ onBeforeUnmount(() => {
           title="拖动调整大小，方向键微调" @pointerdown="startGesture($event, corner)" @keydown="resizeWithKey($event, corner)"></span>
       </template>
       <div class="screen-image">
-        <video :key="movie.id" ref="player" :muted="muted" :src="movieBase + '/video'" playsinline preload="auto" disablepictureinpicture
+        <video :key="movie.id" ref="player" :muted="muted" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
           @loadedmetadata="metadata" @canplay="align()" @timeupdate="elapsed = $event.target.currentTime"
-          @ended="command('ended', duration)" @error="mediaError = '无法读取影片，请确认此浏览器支持影片的编码。'">
-          <VttTrack v-if="showSubtitles && movie.subtitleName && !overlayKind" :src="movieBase + '/subtitles'" :srt="/\.srt$/i.test(movie.subtitleName)" :offset="offset" @error="subtitleFailed = true"/>
+          @ended="command('ended', duration)">
+          <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" :key="trackURL" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleFailed = true"/>
         </video>
-        <SubtitleOverlay v-if="showSubtitles && overlayKind && player && duration" :key="movie.id" :video="player" :base="movieBase" :kind="overlayKind" :offset="offset" :scale="subtitleSize / 100" @error="subtitleFailed = true"/>
+        <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" :key="trackURL" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100" @error="subtitleFailed = true"/>
         <p v-if="mediaError" class="screen-message">{{ mediaError }}</p>
         <button v-else type="button" class="screen-toggle" :disabled="!connected || !duration" @click="toggle"
           :aria-label="blocked ? '加入同步播放' : playing ? '暂停影片' : '播放影片'">
@@ -268,6 +281,12 @@ onBeforeUnmount(() => {
         <input type="range" class="seek" aria-label="播放进度" min="0" :max="duration || 1" step="0.01" :disabled="!connected || !duration" :value="draftTime ?? elapsed"
           @input="draftTime = Number($event.target.value)" @change="seek" @pointercancel="draftTime = null">
         <span class="elapsed">{{ clock(duration) }}</span>
+        <span class="media-route" role="status" :data-route="mediaRoute" :title="routeLabels[mediaRoute].detail">{{ routeLabels[mediaRoute].label }}</span>
+        <label v-if="tracks.length > 1 && (fullscreen || floating || pipBody)" class="player-subtitle-picker" title="选择房间字幕">
+          <Captions :size="18" aria-hidden="true"/><select aria-label="选择房间字幕" :value="track.id" :disabled="!connected" @change="command('subtitle', $event.target.value)">
+            <option v-for="item in tracks" :key="item.id" :value="item.id">{{ item.label }}</option>
+          </select>
+        </label>
         <button @click="player.muted = !muted; muted = player.muted" :aria-label="muted ? '取消静音' : '静音'"><component :is="muted ? VolumeX : Volume2" :size="19"/></button>
         <button v-if="fullscreen" ref="chatButton" :aria-expanded="chatOpen" aria-controls="room-chat" @click="chatOpen ? closeChat() : openChat()"
           :aria-label="chatOpen ? '收起聊天' : chat.unread.length ? '聊天，' + chat.unread.length + ' 条未读' : '聊天'">
@@ -292,7 +311,7 @@ onBeforeUnmount(() => {
         :active="!fullscreen || chatOpen" :overlay="fullscreen" @close="closeChat"/>
     </Teleport>
     <RoomSubtitles v-if="movie" v-model="showSubtitles" v-model:size="subtitleSize" :movie="movie" :connected="connected" :offset="offset"
-      :subtitle-failed="subtitleFailed" @clear-error="subtitleFailed = false" @command="command" @updated="emit('updated-movie', $event)"/>
+      :tracks="tracks" :selected-id="track?.id" :subtitle-failed="subtitleFailed" @clear-error="subtitleFailed = false" @command="command" @updated="emit('updated-movie', $event)"/>
     </aside>
   </div>
   <p v-if="error" class="error" role="alert">{{ error }}</p>

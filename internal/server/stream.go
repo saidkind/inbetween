@@ -146,7 +146,9 @@ func (l library) streamFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if !r.URL.Query().Has("ticket") {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(streamWriter{w, r.Context()}, r, path)
 }

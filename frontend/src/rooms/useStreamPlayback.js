@@ -28,7 +28,7 @@ function updateBuffer(buffer, operation, signal) {
 }
 
 // The normal MP4 stays available while the server prepares the first set of fragments.
-export function attachStream(video, movieBase, onFallback) {
+export function attachStream(video, movieBase, onFallback, fetchFragment) {
   if (!streamEnabled() || !window.MediaSource) return
   const url = movieBase + '/stream'
   const controller = new AbortController()
@@ -72,6 +72,12 @@ export function attachStream(video, movieBase, onFallback) {
     return response
   }
 
+  function fragment(name) {
+    const path = '/stream/' + name
+    if (fetchFragment) return fetchFragment(path, signal)
+    return get(movieBase + path).then(response => response.blob())
+  }
+
   function reposition() {
     let time = video.currentTime
     const ranges = video.buffered
@@ -102,8 +108,8 @@ export function attachStream(video, movieBase, onFallback) {
         let index = next
         while (pending.has(index)) index++
         if (index >= starts.length || starts[index] > video.currentTime + AHEAD_SECONDS) break
-        const file = '/seg' + String(index).padStart(5, '0') + '.m4s'
-        const data = await (await get(url + file)).blob()
+        const file = 'seg' + String(index).padStart(5, '0') + '.m4s'
+        const data = await fragment(file)
         if (signal.aborted) return
         if (index >= next && starts[index] <= video.currentTime + AHEAD_SECONDS) {
           pending.set(index, data)
@@ -161,7 +167,7 @@ export function attachStream(video, movieBase, onFallback) {
     source.addEventListener('sourceopen', async () => {
       clearTimeout(timer)
       try {
-        const init = await (await get(url + '/init')).arrayBuffer()
+        const init = await (await fragment('init')).arrayBuffer()
         if (signal.aborted) return
         const sb = source.addSourceBuffer(mime)
         source.duration = total

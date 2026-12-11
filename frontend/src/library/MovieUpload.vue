@@ -2,7 +2,8 @@
 import { ref, computed, watch, useId, onMounted, onBeforeUnmount } from 'vue'
 import { ArrowUpRight, CircleAlert, LoaderCircle, MonitorPlay } from 'lucide-vue-next'
 import FileDrop from '../shared/FileDrop.vue'
-import { apiFetch, showLogin } from '../shared/session.js'
+import { uploadSubtitle } from '../subtitles/subtitleTracks.js'
+import { showLogin } from '../shared/session.js'
 import { DEFAULT_MAX_UPLOAD_BYTES, loadSettings, settings } from '../shared/settings.js'
 import { checkMovie } from './checkMovie.js'
 const emit = defineEmits(['uploaded', 'subtitled', 'start', 'complete'])
@@ -12,7 +13,7 @@ const feedback = ref('')
 const video = ref(null)
 const hevcMode = ref('copy')
 const encodingHintId = useId()
-const subtitle = ref(null)
+const subtitles = ref([])
 const preview = ref('')
 const previewError = ref(false)
 const movieIssue = ref('')
@@ -37,14 +38,14 @@ watch(video, async (file, previous, onCleanup) => {
 }, { flush: 'sync' })
 function picked(kind, file) {
   if (kind === 'video') video.value = file
-  else subtitle.value = file
+  else subtitles.value = file
   error.value = ''
   feedback.value = ''
 }
 function upload() {
   if (!canUpload.value) return
   const data = new FormData()
-  const selectedSubtitle = subtitle.value
+  const selectedSubtitles = subtitles.value
   feedback.value = ''
   emit('start')
   data.append('video', video.value)
@@ -67,27 +68,25 @@ function upload() {
     emit('uploaded', item)
     video.value = null
     hevcMode.value = 'copy'
-    subtitle.value = null
+    subtitles.value = []
     progress.value = null
     formKey.value++
-    emit('complete')
-    // The server answers as soon as the file is stored and converts it behind
-    // the scenes, so the form is usable again right away.
-    const converting = item.status === 'processing'
-    feedback.value = converting ? '已加入片库，影片处理完成后即可放映。' : ''
-    if (!selectedSubtitle) return
-    try {
-      const form = new FormData()
-      form.append('subtitle', selectedSubtitle)
-      const res = await apiFetch('/api/movies/' + item.id + '/subtitles', { method: 'POST', body: form })
-      const updated = await res.json()
-      if (!res.ok) throw new Error(updated.error)
-      emit('subtitled', updated)
-      if (converting) feedback.value = '已加入片库并添加字幕，服务器正在处理影片。'
-    } catch (e) {
-      error.value = e.message || '字幕上传失败，可稍后补传。'
-      feedback.value = '影片已加入片库，可单独补传字幕。'
+    feedback.value = item.status === 'processing' ? '已加入片库，影片处理完成后即可放映。' : '影片已加入片库。'
+    for (const [index, file] of selectedSubtitles.entries()) {
+      progress.value = 100
+      feedback.value = '正在添加字幕 ' + (index + 1) + ' / ' + selectedSubtitles.length
+      try {
+        emit('subtitled', await uploadSubtitle(item.id, file))
+      } catch (e) {
+        error.value = file.name + '：' + (e.message || '字幕上传失败。')
+        feedback.value = '电影已入库，已添加 ' + index + ' 份字幕。其余字幕可在片库继续添加。'
+        progress.value = null
+        return
+      }
     }
+    progress.value = null
+    if (selectedSubtitles.length) feedback.value = '影片和 ' + selectedSubtitles.length + ' 份字幕已加入片库。'
+    emit('complete')
   }
   xhr.onerror = () => { progress.value = null; error.value = '连接中断，请检查网络后重新上传。' }
   xhr.send(data)
@@ -110,7 +109,7 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
       <p class="sync-note" :id="encodingHintId">{{ hevcMode === 'copy'
         ? 'H.265 和兼容的 H.264 视频直接保留，其他视频转为 H.264。'
         : '兼容的 H.264 视频直接保留，其他视频转为 H.264。' }}</p>
-      <FileDrop kind="subtitle" optional :file="subtitle" :disabled="progress !== null" @pick="picked('subtitle', $event)" @error="error = $event"/>
+      <FileDrop kind="subtitle" optional multiple :files="subtitles" :disabled="progress !== null" @pick="picked('subtitle', $event)" @error="error = $event"/>
       <p class="error" v-if="movieIssue || error" role="alert"><CircleAlert :size="17"/>{{ movieIssue || error }}</p>
       <button class="primary upload-btn" :disabled="!canUpload">
         <LoaderCircle v-if="progress !== null" class="spin" :size="17" />

@@ -13,14 +13,19 @@ type byteRange struct {
 }
 
 type settingsView struct {
+	RoomOrigin     string    `json:"roomOrigin,omitempty"`
 	MaxUploadBytes int64     `json:"maxUploadBytes"`
 	UploadRange    byteRange `json:"uploadRange"`
 }
 
-type serverSettings struct{ store *settings.Store }
+type serverSettings struct {
+	store      *settings.Store
+	roomOrigin string
+}
 
 func (s serverSettings) view(limit int64) settingsView {
 	return settingsView{
+		RoomOrigin:     s.roomOrigin,
 		MaxUploadBytes: limit,
 		UploadRange:    byteRange{MinBytes: settings.MinMaxUploadBytes, MaxBytes: settings.MaxMaxUploadBytes},
 	}

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,13 +28,20 @@ func main() {
 	dir := flag.String("data", "data", "movie library directory")
 	web := flag.String("web", "frontend/dist", "built Vue frontend directory")
 	admin := flag.String("init-admin", "", "initialize the first admin locally and exit (password on stdin)")
+	var direct directConfig
+	flag.StringVar(&direct.roomURL, "room-url", "", "public HTTPS room origin exposed by a TCP tunnel; enables TLS on -addr")
+	flag.StringVar(&direct.url, "direct-url", "", "public IPv6 HTTPS movie origin, for example https://movies.example.org:9443")
+	flag.StringVar(&direct.cert, "direct-cert", "", "shared HTTPS certificate chain (PEM)")
+	flag.StringVar(&direct.key, "direct-key", "", "shared HTTPS private key (PEM)")
 	flag.Parse()
-	if err := run(*addr, *dir, *web, *admin); err != nil {
+	if err := run(*addr, *dir, *web, *admin, direct); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(addr, dir, web, admin string) error {
+type directConfig struct{ roomURL, url, cert, key string }
+
+func run(addr, dir, web, admin string, config directConfig) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -70,13 +80,55 @@ func run(addr, dir, web, admin string) error {
 	if _, err := os.Stat(filepath.Join(web, "login", "index.html")); err != nil {
 		return errors.New("找不到登录页，请重新构建前端。")
 	}
-	handler, err := server.NewHandler(db, accounts, dir, web)
+	var room *url.URL
+	var direct *server.DirectMedia
+	var identity *tls.Config
+	if config != (directConfig{}) {
+		room, direct, identity, err = config.endpoints(accounts, dir)
+		if err != nil {
+			if config.roomURL != "" {
+				return fmt.Errorf("房间 HTTPS 配置：%w", err)
+			}
+			log.Printf("IPv6 直连未启用，影片使用原入口：%v", err)
+		}
+	}
+	// Reserve the room port first so an unavailable media port can never take down the room.
+	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	defer listener.Close()
+	if direct != nil {
+		mediaListener, err := listenDirect(direct.Origin, identity)
+		if err != nil {
+			log.Printf("IPv6 直连未启用，影片使用原入口：%v", err)
+			direct = nil
+		} else {
+			srv := &http.Server{Handler: direct, ReadHeaderTimeout: 10 * time.Second}
+			defer srv.Close()
+			go func() {
+				if err := srv.Serve(mediaListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("IPv6 直连已停止：%v", err)
+				}
+			}()
+			fmt.Printf("影片 IPv6 直连入口 %s\n", direct.Origin)
+		}
+	}
+	var publicOrigin string
+	if room != nil {
+		publicOrigin = room.String()
+	}
+	handler, err := server.NewRoomHandler(db, accounts, dir, web, direct, publicOrigin)
+	if err != nil {
+		return err
+	}
 	fmt.Printf("同步放映室监听 %s\n", addr)
-	return srv.ListenAndServe()
+	if room != nil {
+		fmt.Printf("房间 HTTPS 入口 %s\n", publicOrigin)
+		return serveRoomTLS(listener, handler, room, identity)
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	return srv.Serve(listener)
 }
 
 func initAdmin(a *auth.Service, name string) error {

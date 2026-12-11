@@ -15,10 +15,11 @@ import (
 )
 
 type roomInfo struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"createdAt"`
-	Movie     *movie    `json:"movie"`
+	SubtitleID string    `json:"subtitleId,omitempty"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	CreatedAt  time.Time `json:"createdAt"`
+	Movie      *movie    `json:"movie"`
 	roomPresence
 	Playing bool `json:"playing"`
 }
@@ -33,7 +34,7 @@ func (rm *room) currentMovie() *movie {
 
 // The caller holds rm.mu, or owns a new room that has not yet been published.
 func (rm *room) info() roomInfo {
-	return roomInfo{ID: rm.id, Name: rm.name, CreatedAt: rm.createdAt, Movie: rm.currentMovie(), roomPresence: rm.presence(), Playing: rm.playing}
+	return roomInfo{SubtitleID: rm.selectedSubtitle().ID, ID: rm.id, Name: rm.name, CreatedAt: rm.createdAt, Movie: rm.currentMovie(), roomPresence: rm.presence(), Playing: rm.playing}
 }
 
 func (s *screenings) listRooms(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +164,7 @@ func (s *screenings) selectMovie(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 409, "房间里的电影已更换，请重新选择。")
 			return
 		}
-		if _, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET movie_id=? WHERE id=?", m.ID, rm.id); err != nil {
+		if _, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET movie_id=?, subtitle_id='' WHERE id=?", m.ID, rm.id); err != nil {
 			httpx.Failure(w, err)
 			return
 		}
@@ -174,6 +175,7 @@ func (s *screenings) selectMovie(w http.ResponseWriter, r *http.Request) {
 
 func (rm *room) setMovie(m movie) {
 	rm.movie = m
+	rm.subtitleID = ""
 	rm.position, rm.offset, rm.playing = 0, 0, false
 	rm.revision++
 	rm.notify()

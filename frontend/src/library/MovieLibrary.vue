@@ -42,10 +42,6 @@ function closeSubtitle() {
   subtitleDialog.value.close()
   subtitleTarget.value = null
 }
-function subtitleAdded(movie) {
-  emit('update', movie)
-  closeSubtitle()
-}
 </script>
 
 <template>
@@ -85,8 +81,7 @@ function subtitleAdded(movie) {
             <h3>{{ entry.title }}</h3>
             <p><span>{{ entry.version }}</span><ConversionStamp :status="entry.status"/></p>
           </div>
-          <span v-if="entry.subtitleName" class="library-sub"><Captions :size="15" aria-hidden="true"/>{{ entry.subtitle === '已配字幕' ? entry.subtitle : entry.subtitle + ' 字幕' }}</span>
-          <button v-else type="button" class="library-sub library-sub-action" @click="attachSubtitle(entry)"><Captions :size="15" aria-hidden="true"/>补传字幕</button>
+          <button type="button" class="library-sub library-sub-action" @click="attachSubtitle(entry)"><Captions :size="15" aria-hidden="true"/>{{ entry.tracks.length ? '字幕（' + entry.tracks.length + '）' : '添加字幕' }}</button>
           <button type="button" class="library-info" :aria-expanded="expanded === entry.id" :aria-controls="'file-' + entry.id" @click="expanded = expanded === entry.id ? '' : entry.id">
             文件信息 <ChevronDown :size="14" aria-hidden="true"/>
           </button>
@@ -94,7 +89,7 @@ function subtitleAdded(movie) {
         </div>
         <div v-show="expanded === entry.id" :id="'file-' + entry.id" class="library-file">
           <dl><dt>原始文件名</dt><dd>{{ entry.filename }}</dd>
-            <template v-if="entry.subtitleName"><dt>字幕文件</dt><dd>{{ entry.subtitleName }}</dd></template>
+            <template v-if="entry.tracks.length"><dt>字幕文件</dt><dd v-for="track in entry.tracks" :key="track.id">{{ track.label }}</dd></template>
             <template v-if="entry.status === 'processing'"><dt>状态</dt><dd>影片正在处理，完成后即可放映。</dd></template>
             <template v-if="entry.status === 'failed'"><dt>状态</dt><dd>处理失败：{{ entry.error }}</dd></template>
           </dl>
@@ -105,12 +100,12 @@ function subtitleAdded(movie) {
     <button v-if="visible.length < matches.length" class="library-more" type="button" @click="showMore">显示更多影片（余 {{ matches.length - visible.length }} 部）</button>
   </section>
   <dialog v-if="subtitleTarget" ref="subtitleDialog" class="library-sub-dialog" aria-labelledby="library-sub-heading" @cancel.prevent="!savingSubtitle && closeSubtitle()">
-    <div class="panel-heading"><h2 id="library-sub-heading">补传字幕</h2>
+    <div class="panel-heading"><h2 id="library-sub-heading">添加字幕</h2>
       <button class="library-close" type="button" aria-label="关闭" :disabled="savingSubtitle" @click="closeSubtitle"><X :size="18"/></button>
     </div>
     <p class="subtitle-target">{{ subtitleTarget.title }}</p>
     <p class="subtitle-version">{{ subtitleTarget.filename }}</p>
-    <SubtitleForm :key="subtitleTarget.id" :movie-id="subtitleTarget.id" @busy="savingSubtitle = $event" @added="subtitleAdded"/>
+    <SubtitleForm :key="subtitleTarget.id" :movie-id="subtitleTarget.id" @busy="savingSubtitle = $event" @added="emit('update', $event)" @complete="closeSubtitle" />
   </dialog>
 </template>
 

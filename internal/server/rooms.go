@@ -21,19 +21,20 @@ type screenings struct {
 }
 
 type room struct {
-	id, name  string
-	createdAt time.Time
-	voice     voice.Call
-	movie     movie
-	mu        sync.Mutex
-	deleted   bool
-	playing   bool
-	position  float64
-	updated   time.Time
-	offset    float64
-	revision  uint64
-	viewers   map[chan struct{}]string
-	chatSubs  map[chan chatEvent]struct{}
+	id, name   string
+	createdAt  time.Time
+	voice      voice.Call
+	movie      movie
+	mu         sync.Mutex
+	deleted    bool
+	playing    bool
+	position   float64
+	updated    time.Time
+	offset     float64
+	subtitleID string
+	revision   uint64
+	viewers    map[chan struct{}]string
+	chatSubs   map[chan chatEvent]struct{}
 }
 
 type roomPresence struct {
@@ -56,7 +57,8 @@ func (rm *room) presence() roomPresence {
 }
 
 type snapshot struct {
-	Movie *movie `json:"movie"`
+	SubtitleID string `json:"subtitleId"`
+	Movie      *movie `json:"movie"`
 	subtitleInfo
 	roomPresence
 	Playing  bool    `json:"playing"`
@@ -81,8 +83,19 @@ func (rm *room) state(now time.Time) snapshot {
 	if rm.playing {
 		position += now.Sub(rm.updated).Seconds()
 	}
-	return snapshot{Movie: rm.currentMovie(), subtitleInfo: rm.movie.subtitleInfo, Playing: rm.playing, Position: position,
+	track := rm.selectedSubtitle()
+	return snapshot{Movie: rm.currentMovie(), SubtitleID: track.ID, subtitleInfo: subtitleInfo{SubtitleName: track.Name, SubtitleKind: track.Kind}, Playing: rm.playing, Position: position,
 		Offset: rm.offset, Revision: rm.revision, roomPresence: rm.presence()}
+}
+
+func (rm *room) selectedSubtitle() subtitleTrack {
+	if track, ok := rm.movie.track(rm.subtitleID); ok {
+		return track
+	}
+	if len(rm.movie.Tracks) > 0 {
+		return rm.movie.Tracks[0]
+	}
+	return subtitleTrack{}
 }
 
 func (rm *room) notify() {
@@ -95,9 +108,10 @@ func (rm *room) notify() {
 }
 
 type command struct {
-	MovieID string   `json:"movieId"`
-	Action  string   `json:"action"`
-	Value   *float64 `json:"value"`
+	SubtitleID string   `json:"subtitleId"`
+	MovieID    string   `json:"movieId"`
+	Action     string   `json:"action"`
+	Value      *float64 `json:"value"`
 }
 
 func (rm *room) apply(cmd command, now time.Time) error {

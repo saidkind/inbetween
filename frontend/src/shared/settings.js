@@ -29,6 +29,7 @@ export async function loadSettings() {
 export function applySettings(view) {
   if (!view || !(Number(view.maxUploadBytes) > 0)) return
   settings.value = {
+    roomOrigin: view.roomOrigin || '',
     maxUploadBytes: Number(view.maxUploadBytes),
     uploadRange: view.uploadRange || settings.value.uploadRange || DEFAULT_UPLOAD_RANGE,
   }
