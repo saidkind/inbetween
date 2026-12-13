@@ -52,7 +52,7 @@ func PrepareStream(ctx context.Context, dir string) (StreamInfo, error) {
 	err := runMedia(ctx, "ffmpeg", "mov", "无法生成流式播放分片，请确认影片文件完整。", nil,
 		"-v", "error", "-nostdin", "-y", "-i", source, "-map", "0", "-c", "copy",
 		"-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_list_size", "0",
-		"-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+		"-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", filepath.Join(out, "init.mp4"),
 		"-hls_segment_filename", filepath.Join(out, "seg%05d.m4s"), playlist)
 	if err != nil {
 		return info, err

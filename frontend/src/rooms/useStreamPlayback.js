@@ -2,12 +2,15 @@
 const AHEAD_SECONDS = 300
 const BEHIND_SECONDS = 60
 
+// The fragment player is opt-in: the plain video source stays the default, so a
+// network hiccup can never turn into repeated picture or a stalled MediaSource.
+// Turn it on with ?stream=on or localStorage 'inbetween.stream' = 'on'.
 export function streamEnabled() {
-  if (new URLSearchParams(location.search).get('stream') === 'off') return false
   try {
-    return localStorage.getItem('inbetween.stream') !== 'off'
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('stream') === 'on') return true
+    return globalThis.localStorage?.getItem('inbetween.stream') === 'on'
   } catch {
-    return true
+    return false
   }
 }
 

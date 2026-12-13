@@ -66,10 +66,15 @@ func TestEncoderSelection(t *testing.T) {
 	}
 }
 
-func TestHEVCUsesHighQualityH264(t *testing.T) {
+func TestHEVCPrefersHardwareThenHighQualityH264(t *testing.T) {
 	encoder := encoderForVideo(context.Background(), "hevc")
-	if encoder.name != "libx264" || !slices.Equal(encoder.quality, []string{"-threads:v", "0", "-preset", "slow", "-crf", "16"}) {
-		t.Fatalf("unexpected HEVC conversion settings: %+v", encoder)
+	if encoder.name != libx264.name {
+		// A working GPU is the whole point: it turns a ninety minute software
+		// encode into a quarter of an hour.
+		return
+	}
+	if !slices.Equal(encoder.quality, []string{"-threads:v", "0", "-preset", "slow", "-crf", "16"}) {
+		t.Fatalf("unexpected HEVC fallback settings: %+v", encoder)
 	}
 }
 

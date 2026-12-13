@@ -4,6 +4,10 @@ import { setImmediate } from 'node:timers/promises'
 import { attachStream } from './useStreamPlayback.js'
 
 test('preloads five minutes even when the media buffer fills, then plays from the saved fragments', async t => {
+  // The fragment player is opt-in, so the test asks for it the same way a viewer
+  // would.
+  globalThis.localStorage = { getItem: () => 'on' }
+  t.after(() => { delete globalThis.localStorage })
   const base = '/api/movies/sample'
   const video = Object.assign(new EventTarget(), { dataset: {}, currentTime: 0, buffered: { length: 0 } })
   const requested = []

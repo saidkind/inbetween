@@ -148,16 +148,22 @@ var (
 	chosenEncoder videoEncoder
 )
 
+// The GPU is tried for every codec: re-encoding 1080p on the CPU runs at about
+// two times realtime, which is hours for a long film. Software encoding stays
+// the fallback, and HEVC keeps the quality-first preset there.
 func encoderForVideo(ctx context.Context, codec string) videoEncoder {
-	if codec == "hevc" {
-		return x264Encoder("slow", "16")
-	}
 	encoderOnce.Do(func() {
 		chosenEncoder = pickEncoder(func(candidate videoEncoder) bool { return encoderWorks(ctx, candidate) })
 		if chosenEncoder.name != libx264.name {
 			log.Printf("hardware encoder available: %s", chosenEncoder.name)
 		}
 	})
+	if chosenEncoder.name != libx264.name {
+		return chosenEncoder
+	}
+	if codec == "hevc" {
+		return x264Encoder("slow", "16")
+	}
 	return chosenEncoder
 }
 

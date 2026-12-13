@@ -58,7 +58,12 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     if (!v || v.readyState < 1 || !snapshot || !connected.value || !duration.value) return
     const target = targetPosition()
     const drift = target - v.currentTime
-    if (force || Math.abs(drift) > (snapshot.playing ? 0.35 : 0.03)) {
+    // A viewer on the network buffers in chunks, so its clock lags by a fraction
+    // of a second all the time. Chasing that drift seeks every second, which
+    // stalls the picture and replays the same moment; only a real desync is
+    // worth correcting, and nothing is gained by seeking while it buffers.
+    const patience = !snapshot.playing ? 0.03 : v.readyState < 3 ? 3 : 1.2
+    if (force || Math.abs(drift) > patience) {
       v.currentTime = target
       elapsed.value = target
     }
