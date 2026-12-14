@@ -40,7 +40,6 @@ func (info StreamInfo) Duration() float64 {
 // result is what a player needs to buffer far ahead of the playhead.
 func PrepareStream(ctx context.Context, dir string) (StreamInfo, error) {
 	var info StreamInfo
-	source := filepath.Join(dir, "video.mp4")
 	out := filepath.Join(dir, "stream")
 	if err := os.RemoveAll(out); err != nil {
 		return info, err
@@ -48,16 +47,18 @@ func PrepareStream(ctx context.Context, dir string) (StreamInfo, error) {
 	if err := os.Mkdir(out, 0o700); err != nil {
 		return info, err
 	}
-	playlist := filepath.Join(out, "index.m3u8")
-	err := runMedia(ctx, "ffmpeg", "mov", "无法生成流式播放分片，请确认影片文件完整。", nil,
-		"-v", "error", "-nostdin", "-y", "-i", source, "-map", "0", "-c", "copy",
+	// Keep the playlist and working directory together so init.mp4 resolves
+	// to the same file whether FFmpeg uses the playlist path or its working directory.
+	const playlist = "index.m3u8"
+	err := runMediaInDir(ctx, out, "ffmpeg", "mov", "无法生成流式播放分片，请确认影片文件完整。", nil,
+		"-v", "error", "-nostdin", "-y", "-i", filepath.Join("..", "video.mp4"), "-map", "0", "-c", "copy",
 		"-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_list_size", "0",
-		"-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", filepath.Join(out, "init.mp4"),
-		"-hls_segment_filename", filepath.Join(out, "seg%05d.m4s"), playlist)
+		"-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+		"-hls_segment_filename", "seg%05d.m4s", playlist)
 	if err != nil {
 		return info, err
 	}
-	if info.Segments, err = readPlaylist(playlist); err != nil {
+	if info.Segments, err = readPlaylist(filepath.Join(out, playlist)); err != nil {
 		return info, err
 	}
 	if len(info.Segments) == 0 {

@@ -43,7 +43,12 @@ func (d *diagnostic) Write(p []byte) (int, error) {
 }
 
 func runMedia(ctx context.Context, tool, demux, message string, out io.Writer, args ...string) error {
+	return runMediaInDir(ctx, "", tool, demux, message, out, args...)
+}
+
+func runMediaInDir(ctx context.Context, dir, tool, demux, message string, out io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, tool, args...)
+	cmd.Dir = dir
 	var diag diagnostic
 	cmd.Stdout, cmd.Stderr = out, &diag
 	err := cmd.Run()

@@ -2,7 +2,7 @@
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, reactive, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
-import { MonitorPlay, Captions, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
+import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
@@ -282,11 +282,6 @@ onBeforeUnmount(() => {
           @input="draftTime = Number($event.target.value)" @change="seek" @pointercancel="draftTime = null">
         <span class="elapsed">{{ clock(duration) }}</span>
         <span class="media-route" role="status" :data-route="mediaRoute" :title="routeLabels[mediaRoute].detail">{{ routeLabels[mediaRoute].label }}</span>
-        <label v-if="tracks.length > 1 && (fullscreen || floating || pipBody)" class="player-subtitle-picker" title="选择房间字幕">
-          <Captions :size="18" aria-hidden="true"/><select aria-label="选择房间字幕" :value="track.id" :disabled="!connected" @change="command('subtitle', $event.target.value)">
-            <option v-for="item in tracks" :key="item.id" :value="item.id">{{ item.label }}</option>
-          </select>
-        </label>
         <button @click="player.muted = !muted; muted = player.muted" :aria-label="muted ? '取消静音' : '静音'"><component :is="muted ? VolumeX : Volume2" :size="19"/></button>
         <button v-if="fullscreen" ref="chatButton" :aria-expanded="chatOpen" aria-controls="room-chat" @click="chatOpen ? closeChat() : openChat()"
           :aria-label="chatOpen ? '收起聊天' : chat.unread.length ? '聊天，' + chat.unread.length + ' 条未读' : '聊天'">

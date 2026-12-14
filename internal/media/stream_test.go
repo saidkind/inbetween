@@ -63,6 +63,13 @@ func TestPrepareStreamSplitsAndDescribesTheMovie(t *testing.T) {
 			if !names["init.mp4"] || !names["index.json"] || !names["seg00000.m4s"] {
 				t.Fatalf("stream files: %v", names)
 			}
+			playlist, err := os.ReadFile(filepath.Join(dir, "stream", "index.m3u8"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(playlist), `#EXT-X-MAP:URI="init.mp4"`) {
+				t.Fatalf("expected a relative init segment in playlist: %s", playlist)
+			}
 			data, err := os.ReadFile(filepath.Join(dir, "stream", "index.json"))
 			if err != nil {
 				t.Fatal(err)

@@ -50,8 +50,11 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       else mediaError.value = '无法播放此影片，请检查浏览器是否支持它的视频和音频编码。'
     })
   }
+  function positionAt(now) {
+    return snapshot.position + (snapshot.playing ? (now - receivedAt) / 1000 : 0)
+  }
   function targetPosition() {
-    return Math.min(duration.value, Math.max(0, snapshot.position + (snapshot.playing ? (performance.now() - receivedAt) / 1000 : 0)))
+    return Math.min(duration.value, Math.max(0, positionAt(performance.now())))
   }
   function align(force = false) {
     const v = player.value
@@ -124,10 +127,16 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     })
     source.onmessage = e => {
       const next = JSON.parse(e.data)
+      const now = performance.now()
       const wasConnected = connected.value
-      const jumped = snapshot && Math.abs(next.position - (snapshot.position +
-        (snapshot.playing ? (performance.now() - receivedAt) / 1000 : 0))) > 0.25
       const changedFilm = movie.value?.id !== next.movie?.id
+      const expected = snapshot ? positionAt(now) : next.position
+      // The server samples position before delivery. A seek changes the revision,
+      // so a late heartbeat on the same timeline must not move our clock back.
+      if (wasConnected && !changedFilm && snapshot.playing && next.playing && next.revision === snapshot.revision) {
+        next.position = Math.max(expected, next.position)
+      }
+      const jumped = Math.abs(next.position - expected) > 0.25
       if (changedFilm) {
         player.value?.pause()
         duration.value = elapsed.value = 0
@@ -139,7 +148,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       subtitleId.value = next.subtitleId || ''
       movie.value = next.movie
       snapshot = next
-      receivedAt = performance.now()
+      receivedAt = now
       connected.value = true
       playing.value = next.playing
       viewerNames.value = next.viewerNames
