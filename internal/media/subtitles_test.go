@@ -67,6 +67,23 @@ func TestGBKSubtitleIsDecoded(t *testing.T) {
 	}
 }
 
+func TestStyledSubtitleSkipsZeroDurationEffects(t *testing.T) {
+	const header = "[Events]\nFormat: " + eventFormat + "\n"
+	const effect = "Dialogue: 0,1:48:00.21,1:48:00.21,Default,,0,0,0,,{\\move(10,20,30,20)}█\n"
+	const visible = "Dialogue: 0,1:48:00.21,1:48:00.22,Default,,0,0,0,,{\\b1}字幕, text\n"
+	got, err := prepareScript(header + effect + visible)
+	if err != nil || strings.TrimSpace(got) != strings.TrimSpace(header+visible) {
+		t.Fatalf("unexpected script %q, %v", got, err)
+	}
+	if _, err := prepareScript(header + effect); err == nil {
+		t.Fatal("accepted a script without visible dialogue")
+	}
+	invalid := strings.Replace(effect, "1:48:00.21", "bad", 2)
+	if _, err := prepareScript(header + invalid + visible); err == nil {
+		t.Fatal("skipped malformed timestamps")
+	}
+}
+
 func TestLegacyStyledSubtitle(t *testing.T) {
 	script := "[V4 Styles]\nFormat: Name, Alignment\nStyle: Default,6\n[Events]\n" +
 		"Format: Marked,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n" +

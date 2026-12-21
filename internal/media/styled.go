@@ -100,8 +100,12 @@ func prepareScript(text string) (string, error) {
 			}
 			a, okA := scriptTime(fields[i])
 			b, okB := scriptTime(fields[j])
-			if !okA || !okB || b <= a {
+			if !okA || !okB || b < a {
 				return "", httpx.InputError(fmt.Sprintf("第 %d 行字幕的起止时间有误。", n+1))
+			}
+			// Some ASS effects include a zero-duration step with no frame to display.
+			if b == a {
+				continue
 			}
 			if i := slices.Index(events, "marked"); i >= 0 {
 				fields[i] = "0"
