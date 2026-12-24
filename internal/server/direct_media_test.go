@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,16 +18,14 @@ func TestDirectMovieRequiresGrantForMovieOriginAndLiveSession(t *testing.T) {
 	}
 	id := strings.Repeat("a", 32)
 	movieDir := filepath.Join(dir, id)
-	if err := os.MkdirAll(filepath.Join(movieDir, "stream"), 0700); err != nil {
+	if err := os.Mkdir(movieDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeMovie(movieDir, movie{ID: id, VideoName: "film.mp4", Stream: streamReady}); err != nil {
+	if err := writeMovie(movieDir, movie{ID: id, VideoName: "film.mp4", Stream: streamIndexed}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"video.mp4", "stream/seg00000.m4s"} {
-		if err := os.WriteFile(filepath.Join(movieDir, name), []byte("movie"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(movieDir, "video.mp4"), []byte("movie"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	direct, err := NewDirectMedia(accounts, dir, "https://[::1]:9443")
 	if err != nil {
@@ -51,12 +50,16 @@ func TestDirectMovieRequiresGrantForMovieOriginAndLiveSession(t *testing.T) {
 		t.Fatal("missing grant")
 	}
 	query := "?ticket=" + grant.Ticket
-	for _, path := range []string{"/video", "/stream/seg00000.m4s"} {
-		w := media("GET", base+path+query, nil, nil, headers)
+	directRange := media("GET", base+"/video"+query, nil, nil, headers)
+	roomRange := room("GET", base+"/video", nil, cookie, headers)
+	for _, w := range []*httptest.ResponseRecorder{directRange, roomRange} {
 		checkResponse(t, w, 206)
-		if w.Body.String() != "ovi" || w.Header().Get("Access-Control-Allow-Origin") != headers["Origin"] || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		if w.Body.String() != "ovi" || w.Header().Get("Content-Range") != "bytes 1-3/5" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 			t.Fatal("incorrect ranged media response")
 		}
+	}
+	if directRange.Header().Get("Access-Control-Allow-Origin") != headers["Origin"] || directRange.Header().Get("Access-Control-Expose-Headers") != "Content-Range" {
+		t.Fatal("direct range headers not exposed")
 	}
 	checkResponse(t, media("GET", base+"/video", nil, cookie, headers), 401)
 	checkResponse(t, media("GET", base+"/video"+query, nil, nil, map[string]string{"Origin": "https://other.test"}), 401)

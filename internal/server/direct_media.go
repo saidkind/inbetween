@@ -49,7 +49,6 @@ func NewDirectMedia(accounts *auth.Service, dir, address string) (*DirectMedia, 
 		r.SetPathValue("kind", "video")
 		l.media(w, r)
 	})))
-	mux.Handle("GET /api/movies/{id}/stream/{file}", tickets.Protect(http.HandlerFunc(l.streamFile)))
 	return &DirectMedia{Origin: "https://" + u.Host, tickets: tickets, handler: mux}, nil
 }
 

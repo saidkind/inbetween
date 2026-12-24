@@ -1,11 +1,22 @@
 import { movieTransport } from './movieTransport.js'
 import { attachStream } from './useStreamPlayback.js'
+import { bufferedRanges } from './playbackBuffer.js'
 
-export function attachMoviePlayback(video, base, onRoute, onReload, onMediaError) {
+export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaError, onStreamStatus, onBufferChange }) {
   const controller = new AbortController()
   const { signal } = controller
   const route = movieTransport(base, signal, onRoute)
   let stopStream, stallTimer, nativeDirectURL
+  let routeReady = false, streamRequested = false
+  let queued = []
+
+  function reportBuffer() {
+    onBufferChange({ buffered: bufferedRanges(video.buffered), queued })
+  }
+
+  for (const event of ['progress', 'loadedmetadata', 'timeupdate', 'seeking', 'seeked', 'emptied']) {
+    video.addEventListener(event, reportBuffer, { signal })
+  }
 
   function clearStall() {
     clearTimeout(stallTimer)
@@ -67,10 +78,42 @@ export function attachMoviePlayback(video, base, onRoute, onReload, onMediaError
     document.addEventListener('visibilitychange', returned, { signal })
   }
 
+  function streamStatus(status, reason) {
+    // While fragments are being prepared the original file is still playing.
+    // Only replace the source if we actually switched to MediaSource.
+    if (status === 'off' || status === 'fallback') {
+      stopStream = null
+      queued = []
+      if (video.src.startsWith('blob:')) loadFile()
+      reportBuffer()
+    }
+    onStreamStatus(status, reason)
+  }
+
+  function startStream() {
+    // MediaSource appends can finish while paused without a video progress event.
+    stopStream = attachStream(video, base, streamStatus, route.fragment, ranges => {
+      queued = ranges
+      reportBuffer()
+    })
+  }
+
+  function setStreaming(enabled) {
+    streamRequested = enabled
+    if (!enabled) {
+      stopStream?.()
+      streamStatus('off')
+    } else if (!stopStream) {
+      streamStatus('preparing')
+      if (routeReady) startStream()
+    }
+  }
+
   route.connect().then(() => {
     if (signal.aborted) return
     loadFile()
-    stopStream = attachStream(video, base, loadFile, route.fragment)
+    routeReady = true
+    if (streamRequested) startStream()
   })
   function dispose() {
     controller.abort()
@@ -79,5 +122,5 @@ export function attachMoviePlayback(video, base, onRoute, onReload, onMediaError
     video.removeAttribute('src')
     video.load()
   }
-  return { inspectDirect, dispose }
+  return { inspectDirect, setStreaming, dispose }
 }

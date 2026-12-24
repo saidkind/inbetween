@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -153,28 +154,59 @@ func TestFailedPairLeavesLibraryEmpty(t *testing.T) {
 	}
 }
 
-func TestResumeStreamState(t *testing.T) {
-	for _, tc := range []struct{ before, after string }{
-		{streamFailed, ""}, {streamBuilding, ""}, {streamReady, streamReady},
-	} {
-		t.Run(tc.before, func(t *testing.T) {
-			l := library{dir: t.TempDir()}
-			m := movie{ID: strings.Repeat("a", 32), Status: movieReady, Stream: tc.before}
-			if tc.before == streamFailed {
-				m.StreamError = "old init.mp4 path"
-			}
-			dir := filepath.Join(l.dir, m.ID)
-			if err := os.Mkdir(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := writeMovie(dir, m); err != nil {
-				t.Fatal(err)
-			}
-			l.resumeConversions()
-			got, err := readMovie(dir)
-			if err != nil || got.Stream != tc.after || got.StreamError != "" || !got.playable() {
-				t.Fatalf("movie after restart: %+v, %v", got, err)
-			}
-		})
+func TestUpgradeLegacyMovieAndServeIndex(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires FFmpeg")
+	}
+	l := library{dir: t.TempDir()}
+	m := movie{ID: strings.Repeat("a", 32), Status: movieReady, Stream: "ready"}
+	dir := filepath.Join(l.dir, m.ID)
+	if err := os.MkdirAll(filepath.Join(dir, "stream"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMovie(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "video.mp4")
+	if err := os.WriteFile(path, []byte("bad input"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l.resumeConversions()
+	if _, err := os.Stat(filepath.Join(dir, "stream")); err != nil {
+		t.Fatal("lost fragments after failed upgrade")
+	}
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=10:d=7", "-c:v", "libx264", "-g", "30", "-movflags", "+faststart", path).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	l.resumeConversions()
+	if _, err := os.Stat(filepath.Join(dir, "stream")); !os.IsNotExist(err) {
+		t.Fatal("old fragments survived upgrade")
+	}
+	upgraded, err := readMovie(dir)
+	if err != nil || upgraded.Stream != streamIndexed || !upgraded.playable() {
+		t.Fatal("movie not ready after upgrade")
+	}
+	r := httptest.NewRequest("GET", "/api/movies/"+m.ID+"/stream", nil)
+	r.SetPathValue("id", m.ID)
+	w := httptest.NewRecorder()
+	l.streamInfo(w, r)
+	var index struct {
+		Status         string
+		InitSize, Size int64
+		Segments       []struct{ Offset, Size int64 }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &index); err != nil || index.Status != "ready" || index.InitSize == 0 || len(index.Segments) < 2 {
+		t.Fatal("missing stream index", w.Body.String())
+	}
+	for _, segment := range index.Segments {
+		r := httptest.NewRequest("GET", "/api/movies/"+m.ID+"/video", nil)
+		r.SetPathValue("id", m.ID)
+		r.SetPathValue("kind", "video")
+		r.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", segment.Offset, segment.Offset+segment.Size-1))
+		w := httptest.NewRecorder()
+		l.media(w, r)
+		if w.Code != 206 || int64(w.Body.Len()) != segment.Size || string(w.Body.Bytes()[4:8]) != "moof" {
+			t.Fatal("incorrect range response")
+		}
 	}
 }

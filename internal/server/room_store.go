@@ -52,6 +52,21 @@ func initializeRoomCatalog(db *sql.DB, l library) error {
 			return err
 		}
 	}
+	if version < 4 {
+		if _, err := tx.Exec(`CREATE TABLE room_playback (
+			room_id TEXT NOT NULL REFERENCES screening_rooms(id) ON DELETE CASCADE,
+			movie_id TEXT NOT NULL,
+			position REAL NOT NULL,
+			subtitle_id TEXT NOT NULL,
+			offsets TEXT NOT NULL,
+			PRIMARY KEY(room_id,movie_id)
+		)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version=4"); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -94,7 +109,9 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 	if err := recoverMovieDeletions(db, l); err != nil {
 		return nil, err
 	}
-	rows, err := db.Query("SELECT id,name,movie_id,created_at,subtitle_id FROM screening_rooms")
+	rows, err := db.Query(`SELECT r.id,r.name,r.movie_id,r.created_at,
+		COALESCE(p.subtitle_id,r.subtitle_id),COALESCE(p.position,0),COALESCE(p.offsets,'{}')
+		FROM screening_rooms r LEFT JOIN room_playback p ON p.room_id=r.id AND p.movie_id=r.movie_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -102,14 +119,19 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 	s := &screenings{db: db, library: l, rooms: make(map[string]*room), chatHits: make(map[string][]time.Time)}
 	for rows.Next() {
 		rm := &room{viewers: make(map[chan struct{}]string), chatSubs: make(map[chan chatEvent]struct{})}
-		var movieID string
+		var movieID, track, offsets string
+		var position float64
 		var ms int64
-		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms, &rm.subtitleID); err != nil {
+		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms, &track, &position, &offsets); err != nil {
 			return nil, err
 		}
 		rm.createdAt = time.UnixMilli(ms).UTC()
 		if movieID != "" {
 			rm.movie, err = readMovie(filepath.Join(l.dir, movieID))
+			if err != nil {
+				return nil, err
+			}
+			rm.playback, err = restorePlayback(rm.movie, position, track, offsets)
 			if err != nil {
 				return nil, err
 			}

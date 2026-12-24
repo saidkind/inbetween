@@ -137,7 +137,7 @@ func (l library) convert(dir string, uploaded movie) {
 			log.Printf("conversion of %s: %v", filepath.Base(dir), err)
 			return
 		}
-		m.Status, m.Error = movieReady, ""
+		m.Status, m.Error, m.Stream, m.StreamError = movieReady, "", streamIndexed, ""
 		if err := writeMovie(dir, m); err != nil {
 			log.Printf("publishing %s: %v", filepath.Base(dir), err)
 			return
@@ -181,12 +181,8 @@ func (l library) resumeConversions() {
 		if err != nil {
 			continue
 		}
-		// Retry interrupted builds and failures from older FFmpeg settings on next use.
-		if m.playable() && (m.Stream == streamBuilding || m.Stream == streamFailed) {
-			m.Stream, m.StreamError = "", ""
-			if err := writeMovie(dir, m); err != nil {
-				log.Printf("resetting stream for %s: %v", m.ID, err)
-			}
+		if m.playable() {
+			migrateMovie(dir, m)
 		}
 		if m.Status == movieReady {
 			// A restart can fall between publishing the movie and removing its upload.

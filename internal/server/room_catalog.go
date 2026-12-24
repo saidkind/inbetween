@@ -164,19 +164,16 @@ func (s *screenings) selectMovie(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 409, "房间里的电影已更换，请重新选择。")
 			return
 		}
-		if _, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET movie_id=?, subtitle_id='' WHERE id=?", m.ID, rm.id); err != nil {
+		if err = s.switchMovie(rm, m); err != nil {
 			httpx.Failure(w, err)
 			return
 		}
-		rm.setMovie(m)
 	}
 	httpx.JSON(w, 200, rm.info())
 }
 
-func (rm *room) setMovie(m movie) {
-	rm.movie = m
-	rm.subtitleID = ""
-	rm.position, rm.offset, rm.playing = 0, 0, false
-	rm.revision++
+func (rm *room) setMovie(m movie, p playback) {
+	p.revision = rm.revision + 1
+	rm.movie, rm.playback = m, p
 	rm.notify()
 }

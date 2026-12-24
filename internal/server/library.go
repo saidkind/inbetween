@@ -34,7 +34,7 @@ type movie struct {
 	KeepHEVC bool   `json:"keepHEVC,omitempty"`
 	Status   string `json:"status,omitempty"`
 	Error    string `json:"error,omitempty"`
-	// The fragmented rendition used for ahead-of-playhead buffering.
+	// The storage layout, including legacy per-fragment stream states.
 	Stream      string    `json:"stream,omitempty"`
 	StreamError string    `json:"streamError,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`

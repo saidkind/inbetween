@@ -2,7 +2,7 @@ package media
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +23,7 @@ func sampleMovie(t *testing.T, dir, encoder, pixels, tag string) {
 	}
 }
 
-func TestPrepareStreamSplitsAndDescribesTheMovie(t *testing.T) {
+func TestMigrateVideoIndexesOnePlayableFile(t *testing.T) {
 	encoders, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
 	if err != nil {
 		t.Skip("requires FFmpeg")
@@ -38,7 +38,11 @@ func TestPrepareStreamSplitsAndDescribesTheMovie(t *testing.T) {
 			}
 			dir := t.TempDir()
 			sampleMovie(t, dir, tc.encoder, tc.pixels, tc.tag)
-			info, err := PrepareStream(context.Background(), dir)
+			if err := MigrateVideo(context.Background(), dir); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "video.mp4")
+			info, err := ReadStream(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,55 +56,91 @@ func TestPrepareStreamSplitsAndDescribesTheMovie(t *testing.T) {
 			if !strings.HasPrefix(info.Codecs, tc.tag+".") || !strings.Contains(info.Codecs, "mp4a.40.2") {
 				t.Fatalf("codecs: %q", info.Codecs)
 			}
-			entries, err := os.ReadDir(filepath.Join(dir, "stream"))
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 1 || entries[0].Name() != "video.mp4" {
+				t.Fatalf("extra files %v, %v", entries, err)
+			}
+			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			names := map[string]bool{}
-			for _, entry := range entries {
-				names[entry.Name()] = true
+			if info.Size != int64(len(data)) || string(data[info.InitSize+4:info.InitSize+8]) != "sidx" {
+				t.Fatal("unexpected init or file length")
 			}
-			if !names["init.mp4"] || !names["index.json"] || !names["seg00000.m4s"] {
-				t.Fatalf("stream files: %v", names)
+			var end int64
+			for i, frag := range info.Segments {
+				if i > 0 && frag.Offset != end {
+					t.Fatal("non-contiguous ranges")
+				}
+				end = frag.Offset + frag.Size
+				part := data[frag.Offset:end]
+				moof := binary.BigEndian.Uint32(part)
+				if string(part[4:8]) != "moof" || string(part[moof+4:moof+8]) != "mdat" || int64(moof+binary.BigEndian.Uint32(part[moof:])) != frag.Size {
+					t.Fatalf("wrong byte range for fragment %d", i)
+				}
 			}
-			playlist, err := os.ReadFile(filepath.Join(dir, "stream", "index.m3u8"))
-			if err != nil {
+			before, _ := os.Stat(path)
+			if err := MigrateVideo(context.Background(), dir); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(playlist), `#EXT-X-MAP:URI="init.mp4"`) {
-				t.Fatalf("expected a relative init segment in playlist: %s", playlist)
+			after, _ := os.Stat(path)
+			if !os.SameFile(before, after) {
+				t.Fatal("second migration rewrote file")
 			}
-			data, err := os.ReadFile(filepath.Join(dir, "stream", "index.json"))
-			if err != nil {
+			if err := os.Truncate(path, end-1); err != nil {
 				t.Fatal(err)
 			}
-			var stored StreamInfo
-			if err := json.Unmarshal(data, &stored); err != nil {
-				t.Fatal(err)
-			}
-			if stored.Codecs != info.Codecs || len(stored.Segments) != len(info.Segments) {
-				t.Fatalf("index.json mismatch: %+v", stored)
+			if _, err := ReadStream(path); err == nil {
+				t.Fatal("accepted truncated movie")
 			}
 		})
 	}
 }
 
-func TestPrepareStreamDoesNotRecreateDeletedMovie(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "deleted")
-	if _, err := PrepareStream(context.Background(), dir); !os.IsNotExist(err) {
-		t.Fatalf("expected missing movie, got %v", err)
+func TestFailedMigrationLeavesMovieUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "video.mp4")
+	if err := os.WriteFile(path, []byte("bad input"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatal("preparing a deleted movie recreated its directory")
+	if err := MigrateVideo(context.Background(), dir); err == nil {
+		t.Fatal("expected invalid movie error")
+	}
+	files, _ := os.ReadDir(dir)
+	data, _ := os.ReadFile(path)
+	if len(files) != 1 || string(data) != "bad input" {
+		t.Fatal("failed migration changed the original")
+	}
+}
+
+func TestReadIndexV0OffsetAndTiming(t *testing.T) {
+	var b [48]byte
+	be := binary.BigEndian
+	be.PutUint32(b[8:], 1000)
+	be.PutUint32(b[12:], 83)
+	be.PutUint32(b[16:], 44)
+	be.PutUint16(b[22:], 2)
+	be.PutUint32(b[24:], 500)
+	be.PutUint32(b[28:], 6000)
+	be.PutUint32(b[36:], 350)
+	be.PutUint32(b[40:], 3900)
+	segments, duration, err := readIndex(b[:], 1<<33, 1<<34)
+	if err != nil || segments[0].Offset != 1<<33+44 || segments[1].Offset != 1<<33+544 || segments[0].Duration != 6.083 || duration != 9.983 {
+		t.Fatalf("%v, %v", segments, err)
+	}
+	for _, n := range []int{0, 8, 16, 23, 24, 40, 47} {
+		if _, _, err := readIndex(b[:n], 0, 2048); err == nil {
+			t.Fatal("accepted short index")
+		}
+	}
+	b[24] |= 0x80
+	if _, _, err := readIndex(b[:], 0, 2048); err == nil {
+		t.Fatal("accepted nested index")
 	}
 }
 
 func TestReadCodecsRejectsUnknownInput(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "init.mp4")
-	if err := os.WriteFile(path, []byte("nothing here"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readCodecs(path); err == nil {
+	if _, err := readCodecs([]byte("nothing here")); err == nil {
 		t.Fatal("expected an error for a file without codec records")
 	}
 }

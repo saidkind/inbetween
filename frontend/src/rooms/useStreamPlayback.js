@@ -1,17 +1,24 @@
+import { queuedRanges } from './playbackBuffer.js'
+
 // Fetch whole fragments until the start of the next one is over five minutes ahead.
 const AHEAD_SECONDS = 300
 const BEHIND_SECONDS = 60
 
-// The fragment player is opt-in: the plain video source stays the default, so a
-// network hiccup can never turn into repeated picture or a stalled MediaSource.
-// Turn it on with ?stream=on or localStorage 'inbetween.stream' = 'on'.
-export function streamEnabled() {
+const preferenceKey = 'inbetween.stream'
+
+export function readStreamPreference() {
   try {
-    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('stream') === 'on') return true
-    return globalThis.localStorage?.getItem('inbetween.stream') === 'on'
+    return globalThis.localStorage?.getItem(preferenceKey) === 'on'
   } catch {
     return false
   }
+}
+
+export function saveStreamPreference(enabled) {
+  try {
+    if (enabled) localStorage.setItem(preferenceKey, 'on')
+    else localStorage.removeItem(preferenceKey)
+  } catch { /* The switch still works for this room without storage. */ }
 }
 
 function updateBuffer(buffer, operation, signal) {
@@ -30,25 +37,37 @@ function updateBuffer(buffer, operation, signal) {
   })
 }
 
-// The normal MP4 stays available while the server prepares the first set of fragments.
-export function attachStream(video, movieBase, onFallback, fetchFragment) {
-  if (!streamEnabled() || !window.MediaSource) return
+// Native playback and MediaSource use the same indexed MP4.
+export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange) {
   const url = movieBase + '/stream'
   const controller = new AbortController()
   const { signal } = controller
   let timer, objectUrl, source, buffer
+  let active = false
+  const startupTimer = setTimeout(() => fallback('启动超时，请检查网络连接后重试。'), 30000)
   const starts = []
   let next = 0
   let appending = false
   let downloading = false
+  let transfer
+  let movie
+  let retries = 0
+  const appended = new Set()
   let quotaRetryAt = 0
   let retryTimer
   // Keep overflow as compressed blobs until the browser has room to append them.
   // Only this player holds them, and only inside its five-minute lookahead.
   const pending = new Map()
 
+  function reportBuffer() {
+    onBufferChange(queuedRanges(pending, starts, source.duration))
+  }
+
   function dispose() {
+    if (signal.aborted) return
     controller.abort()
+    transfer?.request.abort()
+    clearTimeout(startupTimer)
     clearTimeout(timer)
     clearTimeout(retryTimer)
     pending.clear()
@@ -56,13 +75,11 @@ export function attachStream(video, movieBase, onFallback, fetchFragment) {
     if (objectUrl) URL.revokeObjectURL(objectUrl)
   }
 
-  function fallback(error) {
+  function fallback(reason, error) {
     if (signal.aborted) return
     dispose()
-    if (objectUrl) {
-      console.warn('stream playback unavailable:', error)
-      onFallback()
-    }
+    if (error) console.warn('stream playback unavailable:', error)
+    onStatus('fallback', reason)
   }
 
   async function get(path) {
@@ -75,31 +92,44 @@ export function attachStream(video, movieBase, onFallback, fetchFragment) {
     return response
   }
 
-  function fragment(name) {
-    const path = '/stream/' + name
-    if (fetchFragment) return fetchFragment(path, signal)
-    return get(movieBase + path).then(response => response.blob())
+  function segmentAt(time) {
+    return Math.max(0, starts.findLastIndex(start => start <= time))
+  }
+
+  // Use committed segment IDs, not rounded audio/video buffer ends, to
+  // advance. A browser can evict old frames without notifying the player.
+  function resident(index) {
+    if (!appended.has(index)) return false
+    const middle = starts[index] + movie.segments[index].d / 2
+    const ranges = buffer.buffered
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= middle && middle < ranges.end(i)) return true
+    }
+    appended.delete(index)
+    return false
+  }
+
+  function skipResident() {
+    while (resident(next)) next++
   }
 
   function reposition() {
-    let time = video.currentTime
-    const ranges = video.buffered
-    let atBufferEnd = false
-    for (let i = 0; i < ranges.length; i++) {
-      if (ranges.start(i) <= time && time < ranges.end(i)) {
-        time = ranges.end(i)
-        atBufferEnd = true
-        break
-      }
-    }
-    // Audio and video can end a few frames either side of the playlist boundary.
-    if (!atBufferEnd || Math.abs((starts[next] ?? source.duration) - time) > 0.25) {
-      next = Math.max(0, starts.findLastIndex(start => start <= time + (atBufferEnd ? 0.15 : 0)))
-    }
+    const time = video.currentTime
+    next = segmentAt(time)
+    // Include the preceding keyframe when audio starts just after a cut.
+    if (next > 0 && time - starts[next] < 0.25 && !resident(next)) next--
+    skipResident()
     for (const index of pending.keys()) {
-      if (index < next || starts[index] > video.currentTime + AHEAD_SECONDS) pending.delete(index)
+      if (index < next || starts[index] > time + AHEAD_SECONDS) pending.delete(index)
     }
+    if (transfer && (transfer.index < next || starts[transfer.index] > time + AHEAD_SECONDS)) {
+      transfer.request.abort()
+    }
+    clearTimeout(retryTimer)
+    retryTimer = null
+    retries = 0
     quotaRetryAt = 0
+    reportBuffer()
     pump()
   }
 
@@ -109,20 +139,35 @@ export function attachStream(video, movieBase, onFallback, fetchFragment) {
     try {
       while (!signal.aborted) {
         let index = next
-        while (pending.has(index)) index++
+        while (pending.has(index) || resident(index)) index++
         if (index >= starts.length || starts[index] > video.currentTime + AHEAD_SECONDS) break
-        const file = 'seg' + String(index).padStart(5, '0') + '.m4s'
-        const data = await fragment(file)
-        if (signal.aborted) return
-        if (index >= next && starts[index] <= video.currentTime + AHEAD_SECONDS) {
-          pending.set(index, data)
-          appendPending()
+        const request = new AbortController()
+        transfer = { index, request }
+        try {
+          const data = await fetchFragment(movie.segments[index], movie.size, request.signal)
+          // Our muxer writes a moof starting with mfhd, numbered from one.
+          // Check the body too, in case a cache reused bytes under new headers.
+          const header = new DataView(await data.slice(0, 24).arrayBuffer())
+          if (request.signal.aborted) continue
+          if (header.byteLength < 24 || header.getUint32(4) !== 0x6d6f6f66 ||
+              header.getUint32(12) !== 0x6d666864 || header.getUint32(20) !== index + 1) {
+            throw new Error('unexpected MP4 fragment sequence')
+          }
+          retries = 0
+          if (index >= next && starts[index] <= video.currentTime + AHEAD_SECONDS) {
+            pending.set(index, data)
+            if (appending || quotaRetryAt) reportBuffer()
+            appendPending()
+          }
+        } catch (err) {
+          if (request.signal.aborted) continue
+          if ((err.status >= 400 && err.status < 500) || ++retries > 2) fallback('无法加载有效的视频分片，请稍后重试。', err)
+          else retryTimer = setTimeout(() => { retryTimer = null; download() }, 2000)
+          break
+        } finally {
+          transfer = null
         }
       }
-    } catch (err) {
-      if (signal.aborted) return
-      if (err.status >= 400 && err.status < 500) fallback(err)
-      else retryTimer = setTimeout(() => { retryTimer = null; download() }, 2000)
     } finally {
       downloading = false
     }
@@ -134,22 +179,37 @@ export function attachStream(video, movieBase, onFallback, fetchFragment) {
     try {
       while (pending.has(next) && !signal.aborted) {
         const index = next
-        const keepFrom = video.currentTime - (quotaRetryAt ? 2 : BEHIND_SECONDS)
+        // Removal runs up to the following keyframe. Keep the entire
+        // playing fragment even when quota pressure shortens the history.
+        const keepFrom = starts[segmentAt(video.currentTime - (quotaRetryAt ? 2 : BEHIND_SECONDS))] - 0.25
         if (buffer.buffered.length && buffer.buffered.start(0) + 6 < keepFrom) {
           await updateBuffer(buffer, () => buffer.remove(0, keepFrom), signal)
+          if (!signal.aborted) reportBuffer()
         }
-        if (index !== next || signal.aborted) continue
+        if (index !== next || !pending.has(index) || signal.aborted) continue
         const data = await pending.get(index).arrayBuffer()
-        if (index !== next || signal.aborted) continue
+        if (index !== next || !pending.has(index) || signal.aborted) continue
         await updateBuffer(buffer, () => buffer.appendBuffer(data), signal)
+        if (signal.aborted) return
+        if (!active) {
+          active = true
+          clearTimeout(startupTimer)
+          video.dataset.stream = 'on'
+          onStatus('active')
+        }
         pending.delete(index)
+        appended.add(index)
         if (next === index) next++
+        skipResident()
         quotaRetryAt = 0
+        reportBuffer()
       }
       if (!signal.aborted && next === starts.length && source.readyState === 'open') source.endOfStream()
     } catch (err) {
-      if (err.name === 'QuotaExceededError') quotaRetryAt = video.currentTime + 1
-      else fallback(err)
+      if (err.name === 'QuotaExceededError') {
+        quotaRetryAt = video.currentTime + 1
+        reportBuffer()
+      } else fallback('浏览器无法继续写入视频缓冲区。', err)
     } finally {
       appending = false
     }
@@ -160,47 +220,70 @@ export function attachStream(video, movieBase, onFallback, fetchFragment) {
     appendPending()
   }
 
-  function openStream(info, mime) {
-    const total = info.segments.reduce((time, segment) => {
+  async function openStream(info, mime) {
+    movie = info
+    let end = info.initSize
+    if (!Number.isSafeInteger(end) || end <= 0 || !Number.isSafeInteger(info.size)) throw new Error('invalid MP4 header')
+    const total = info.segments.reduce((time, segment, i) => {
+      if (!Number.isSafeInteger(segment.offset) || (i ? segment.offset !== end : segment.offset < end) ||
+          !Number.isSafeInteger(segment.size) || segment.size <= 0 ||
+          !(segment.d > 0) || !Number.isFinite(segment.d)) throw new Error('invalid MP4 index')
+      end = segment.offset + segment.size
+      if (end > info.size) throw new Error('invalid MP4 range')
       starts.push(time)
       return time + segment.d
     }, 0)
+    // Keep normal playback going until the initialization range is verified.
+    let init
+    try {
+      init = await (await fetchFragment({ offset: 0, size: info.initSize }, info.size, signal)).arrayBuffer()
+    } catch (err) {
+      return fallback('无法加载影片的初始化数据，请检查网络连接。', err)
+    }
+    if (signal.aborted) return
     source = new MediaSource()
     objectUrl = URL.createObjectURL(source)
     source.addEventListener('sourceopen', async () => {
       clearTimeout(timer)
       try {
-        const init = await (await fragment('init')).arrayBuffer()
         if (signal.aborted) return
         const sb = source.addSourceBuffer(mime)
         source.duration = total
         await updateBuffer(sb, () => sb.appendBuffer(init), signal)
         if (signal.aborted) return
         buffer = sb
-        video.dataset.stream = 'on'
         video.addEventListener('seeking', reposition, { signal })
         video.addEventListener('timeupdate', pump, { signal })
         reposition()
-      } catch (err) { fallback(err) }
+      } catch (err) { fallback('浏览器无法初始化视频缓冲区。', err) }
     }, { once: true, signal })
-    timer = setTimeout(() => fallback('sourceopen timeout'), 10000)
-    video.addEventListener('error', () => fallback('media error'), { signal })
+    timer = setTimeout(() => fallback('浏览器启动分片播放超时。'), 10000)
+    video.addEventListener('error', () => fallback('浏览器无法解码这部影片的分片。'), { signal })
     video.src = objectUrl
   }
 
   async function checkStream() {
+    let info
     try {
-      const info = await (await get(url)).json()
+      info = await (await get(url)).json()
       if (signal.aborted) return
       if (info.status === 'building') {
         timer = setTimeout(checkStream, 2000)
         return
       }
-      const mime = 'video/mp4; codecs="' + info.codecs + '"'
-      if (info.status === 'ready' && info.segments?.length && MediaSource.isTypeSupported(mime)) {
-        openStream(info, mime)
-      }
-    } catch (err) { fallback(err) }
+    } catch (err) {
+      return fallback('无法获取影片信息，请检查网络连接后重试。', err)
+    }
+    if (info.status !== 'ready' || !info.codecs || !info.segments?.length) {
+      return fallback('这部影片没有可用的分片索引。')
+    }
+    const mime = 'video/mp4; codecs="' + info.codecs + '"'
+    if (!globalThis.MediaSource?.isTypeSupported?.(mime)) {
+      return fallback('当前浏览器不支持这部影片的分片编码。')
+    }
+    try {
+      await openStream(info, mime)
+    } catch (err) { fallback('无法使用这部影片的分片索引。', err) }
   }
 
   checkStream()

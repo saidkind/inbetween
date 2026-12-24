@@ -71,7 +71,34 @@ export function movieTransport(base, signal, onRoute) {
     relay()
   }
 
-  async function fragment(path, streamSignal) {
+  // A proxy can ignore Range and return the entire movie, or replay a
+  // cached response for another offset. Never append either to MediaSource.
+  async function fragment({ offset, size }, total, streamSignal) {
+    const end = offset + size - 1
+    const headers = { Range: 'bytes=' + offset + '-' + end }
+    function read(url, init, timeout) {
+      return timedRequest(streamSignal, timeout, async (request, reset) => {
+        const response = checked(await fetch(url, { ...init, headers, signal: request }))
+        const expected = 'bytes ' + offset + '-' + end + '/' + total
+        if (response.status !== 206 || response.headers.get('Content-Range') !== expected) {
+          await response.body?.cancel()
+          throw new Error('incorrect movie range')
+        }
+        const reader = response.body.getReader()
+        const parts = []
+        let received = 0
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          received += value.byteLength
+          if (received > size) throw new Error('oversized movie range')
+          parts.push(value)
+          reset()
+        }
+        if (received !== size) throw new Error('incomplete movie range')
+        return new Blob(parts)
+      })
+    }
     if (direct) {
       try {
         if (grant.expires * 1000 < Date.now() + 60000) {
@@ -79,27 +106,13 @@ export function movieTransport(base, signal, onRoute) {
           if (!renewed) throw new Error('direct route disabled')
           grant = renewed
         }
-        return await timedRequest(streamSignal, 6500, async (request, reset) => {
-          const response = checked(await fetch(directURL(path), { ...options, signal: request }))
-          const reader = response.body.getReader()
-          const parts = []
-          for (;;) {
-            const { done, value } = await reader.read()
-            if (done) break
-            parts.push(value)
-            reset() // A slow link that is still delivering bytes is usable.
-          }
-          const data = new Blob(parts)
-          if (!data.size) throw new Error('empty fragment')
-          return data
-        })
+        return await read(directURL('/video'), options, 6500)
       } catch (error) {
         if (streamSignal.aborted || signal.aborted) throw error
         relay()
       }
     }
-    const response = checked(await fetch(base + path, { credentials: 'same-origin', signal: streamSignal }))
-    return response.blob()
+    return read(base + '/video', { credentials: 'same-origin' }, 20000)
   }
 
   return { connect, relay, fragment, videoURL: () => direct ? directURL('/video') : base + '/video' }

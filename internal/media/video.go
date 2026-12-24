@@ -43,12 +43,7 @@ func (d *diagnostic) Write(p []byte) (int, error) {
 }
 
 func runMedia(ctx context.Context, tool, demux, message string, out io.Writer, args ...string) error {
-	return runMediaInDir(ctx, "", tool, demux, message, out, args...)
-}
-
-func runMediaInDir(ctx context.Context, dir, tool, demux, message string, out io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, tool, args...)
-	cmd.Dir = dir
 	var diag diagnostic
 	cmd.Stdout, cmd.Stderr = out, &diag
 	err := cmd.Run()
@@ -220,7 +215,8 @@ func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) erro
 		}
 	}
 	dest := filepath.Join(dir, "video.mp4")
-	tail = append(tail, "-movflags", "+faststart", dest)
+	tail = append(tail, fragmentOptions...)
+	tail = append(tail, dest)
 
 	mux := func(videoArgs ...string) error {
 		args := append(append(append([]string{}, head...), videoArgs...), tail...)
@@ -254,5 +250,6 @@ func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) erro
 	if output.primary("video") == nil || duration <= 0 {
 		return httpx.InputError("影片没有可播放的画面或时长。")
 	}
-	return nil
+	_, err = ReadStream(dest)
+	return err
 }

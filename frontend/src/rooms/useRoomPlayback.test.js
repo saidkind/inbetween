@@ -32,9 +32,9 @@ function mountRoom(t) {
   }
   room.player.value = video
   room.metadata()
-  function receive(ms, position, revision = 1, playing = true) {
+  function receive(ms, position, revision = 1, playing = true, extra = {}) {
     now = ms
-    events.onmessage({ data: JSON.stringify({ movie, position, revision, playing }) })
+    events.onmessage({ data: JSON.stringify({ movie, position, revision, playing, ...extra }) })
   }
   receive(0, 120)
   return { room, video, events, receive }
@@ -80,4 +80,62 @@ test('reconnecting resets the clock even if the room revision is unchanged', t =
   receive(10000, 128)
   assert.equal(video.currentTime, 128)
   assert.equal(video.paused, false)
+})
+
+test('a delayed subtitle change does not rewind while an intentional backward seek still works', t => {
+  const { room, receive, video } = mountRoom(t)
+  receive(0, 120, 1, true, { seekRevision: 0 })
+  video.currentTime = 125
+  receive(5000, 122, 2, true, { seekRevision: 0, offset: -0.5 })
+  assert.equal(video.currentTime, 125)
+  assert.equal(room.offset.value, -0.5)
+  receive(5100, 115, 3, true, { seekRevision: 1 })
+  assert.equal(video.currentTime, 115)
+})
+
+test('a restored position stays paused until the room starts; reconnect discards a queued stale seek', async t => {
+  const { room, events, video, receive } = mountRoom(t)
+  const posted = []
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    if (options?.body) posted.push(JSON.parse(options.body))
+    return new Response()
+  })
+  receive(500, 90.5, 2, false, { resume: true, connection: 'first' })
+  assert.equal(room.resumeAt.value, 90.5)
+  assert.equal(video.currentTime, 90.5)
+  assert.equal(video.paused, true)
+  const oldSeek = room.command('seek', 25)
+  events.onerror()
+  receive(1000, 103, 3, true, { connection: 'new' })
+  await oldSeek
+  assert.equal(room.resumeAt.value, 0)
+  assert.equal(video.currentTime, 103)
+  assert.equal(video.paused, false)
+  await room.command('pause')
+  assert.deepEqual(posted, [{ action: 'pause', movieId: 'test', connection: 'new' }])
+})
+
+test('canplay and a stale heartbeat cannot undo a delayed seek, with either response order', async t => {
+  const { room, video, receive } = mountRoom(t)
+  let revision = 0
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, {
+    status: 204, headers: { 'X-Seek-Revision': String(++revision) },
+  }))
+  receive(0, 120, 1, false, { seekRevision: 0 })
+  const first = room.seek(125)
+  room.align()
+  assert.equal(video.currentTime, 125)
+  await first
+  receive(100, 120, 1, false, { seekRevision: 0 })
+  assert.equal(video.currentTime, 125)
+  receive(420, 125, 2, false, { seekRevision: 1 })
+  const second = room.seek(130)
+  const third = room.seek(135)
+  receive(500, 130, 3, false, { seekRevision: 2 })
+  assert.equal(video.currentTime, 135)
+  receive(800, 135, 4, false, { seekRevision: 3 })
+  await Promise.all([second, third])
+  assert.equal(video.currentTime, 135)
+  receive(900, 90, 5, false, { seekRevision: 4 })
+  assert.equal(video.currentTime, 90)
 })

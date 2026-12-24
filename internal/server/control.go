@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,28 +33,34 @@ func (s *screenings) control(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if cmd.Connection != "" && !rm.connections[cmd.Connection] {
+		rm.mu.Unlock()
+		httpx.Error(w, http.StatusConflict, "连接已更新，请重新操作。")
+		return
+	}
 	if rm.movie.ID == "" || cmd.MovieID != rm.movie.ID {
 		rm.mu.Unlock()
 		httpx.Error(w, http.StatusConflict, "当前影片已变更，请重新操作。")
 		return
 	}
-	var err error
-	switch {
-	case cmd.Action == "subtitle":
-		if _, ok := rm.movie.track(cmd.SubtitleID); !ok {
-			err = httpx.InputError("这部影片没有这份字幕。")
-		} else if cmd.SubtitleID != rm.selectedSubtitle().ID {
-			_, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET subtitle_id=? WHERE id=?", cmd.SubtitleID, rm.id)
-			if err == nil {
-				rm.subtitleID, rm.offset = cmd.SubtitleID, 0
-				rm.revision++
-				rm.notify()
+	if (cmd.Action == "offset" || cmd.Action == "shift") && cmd.SubtitleID != "" && cmd.SubtitleID != rm.selectedSubtitle().ID {
+		rm.mu.Unlock()
+		httpx.Error(w, http.StatusConflict, "房间字幕已切换，请重新校准。")
+		return
+	}
+	before := rm.playback
+	now := time.Now()
+	err := rm.apply(cmd, now)
+	if err == nil && rm.revision != before.revision {
+		if err = rm.savePlayback(s.db, now); err != nil {
+			rm.playback = before
+		} else {
+			if cmd.Action == "seek" {
+				w.Header().Set("X-Seek-Revision", strconv.FormatUint(rm.seekRevision, 10))
 			}
+			s.scheduleSave(rm)
+			rm.notify()
 		}
-	case (cmd.Action == "offset" || cmd.Action == "shift") && cmd.SubtitleID != "" && cmd.SubtitleID != rm.selectedSubtitle().ID:
-		err = httpx.Problem{Status: http.StatusConflict, Message: "房间字幕已切换，请重新校准。"}
-	default:
-		err = rm.apply(cmd, time.Now())
 	}
 	rm.mu.Unlock()
 	if err != nil {

@@ -2,7 +2,7 @@
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, reactive, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
-import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard } from 'lucide-vue-next'
+import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard, TriangleAlert, RotateCw, RotateCcw, Keyboard, X } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
@@ -17,6 +17,10 @@ import { useRoomChat } from './useRoomChat.js'
 import { useFloatingPlayer } from './useFloatingPlayer.js'
 import { useDocumentPip } from './useDocumentPip.js'
 import { useRoomPlayback } from './useRoomPlayback.js'
+import PlaybackTimeline from './PlaybackTimeline.vue'
+import { clock } from './playbackClock.js'
+import { bufferedAhead } from './playbackBuffer.js'
+import { usePlayerControls } from './usePlayerControls.js'
 import { useRoomInvite } from './useRoomInvite.js'
 import VoiceChat from '../voice/VoiceChat.vue'
 import RoomViewers from './RoomViewers.vue'
@@ -77,7 +81,8 @@ async function finishUpload() {
   if (selected) uploading.value = false
 }
 
-const { player, duration, elapsed, draftTime, playing, connected, blocked, offset, subtitleId, viewerNames,
+const { player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+  streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
   error, mediaError, mediaRoute, directOrigin, inspectDirect, command, align, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
   initialSubtitleId: props.room.subtitleId,
   onDeleted: () => emit('deleted'),
@@ -95,6 +100,12 @@ watch(trackURL, () => { subtitleFailed.value = false })
 const { sharing, localInvite, shareUrl, copied, copyInput, copyLink } =
   useRoomInvite(props.room.id, message => { error.value = message })
 const { size: subtitleSize } = useSubtitleSize(player)
+const streamLabels = {
+  off: '本机已关闭',
+  preparing: '正在准备…',
+  active: '本机已开启',
+  fallback: '未生效 · 普通播放',
+}
 const routeLabels = {
   checking: { label: '检测线路…', detail: '正在检查本机到影片服务器的 IPv6 连接' },
   direct: { label: 'IPv6 直连', detail: '影片通过 IPv6 直接加载' },
@@ -105,7 +116,11 @@ const screen = ref(null)
 const playerMode = ref('inline')
 const floating = computed(() => playerMode.value === 'floating')
 const fullscreen = computed(() => ['native', 'expanded'].includes(playerMode.value))
-const muted = ref(false)
+const canResume = computed(() => connected.value && resumeAt.value > 0 && resumeAt.value < duration.value - 0.05 && !mediaError.value)
+const { supported: supportsPip, body: pipBody, opening: openingPip, open: openPip, close: closePip } = useDocumentPip(screen)
+const { volume, muted, showDanmaku, infoOpen, notice, setVolume, toggleMute, wheel, pictureDown, pictureClick, doubleClick, shortcut } =
+  usePlayerControls({ player, playing, connected, duration, mediaError, toggle, seek, command,
+    track, showSubtitles, subtitleFailed, fullScreen, pipBody, controlsActivity })
 // In fullscreen the controls float over the picture and step aside while the
 // film plays undisturbed.
 const chatOpen = ref(false)
@@ -118,9 +133,9 @@ let idleTimer = null
 function controlsActivity() {
   controlsIdle.value = false
   clearTimeout(idleTimer)
-  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value) {
+  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value) {
     idleTimer = setTimeout(() => {
-      controlsIdle.value = !controls.value?.querySelector(':focus-visible')
+      controlsIdle.value = !controls.value?.querySelector(':focus-visible, .seek-preview')
     }, 3000)
   }
 }
@@ -129,12 +144,13 @@ function syncFullscreen() {
   else if (playerMode.value === 'native') playerMode.value = 'inline'
   controlsActivity()
 }
-watch([fullscreen, playing, blocked, chatOpen, mediaError], controlsActivity)
+watch([fullscreen, playing, blocked, chatOpen, infoOpen, mediaError], controlsActivity)
 
 const danmaku = ref(null)
 const chat = reactive(useRoomChat(base, props.username, message => danmaku.value?.enqueue(message)))
 
 async function openChat() {
+  infoOpen.value = false
   chatOpen.value = true
   await nextTick()
   chatPanel.value?.focusClose()
@@ -149,7 +165,6 @@ watch(fullscreen, value => {
 watch(screen, el => { if (!el) playerMode.value = 'inline' })
 
 const { style: floatStyle, placement, minWidth, cornerLimit, startGesture, resizeWithKey } = useFloatingPlayer(screen, floating)
-const { supported: supportsPip, body: pipBody, opening: openingPip, open: openPip, close: closePip } = useDocumentPip(screen)
 const pipFallback = ref(false)
 const floatLabel = computed(() => pipBody.value ? '退出画中画' : floating.value ? '退出悬浮窗' : supportsPip ? '浏览器画中画' : '网页悬浮窗')
 
@@ -178,12 +193,6 @@ async function toggleFloating() {
   }
   controlsActivity()
 }
-function clock(t) {
-  const n = Math.floor(Number.isFinite(t) ? Math.max(0, t) : 0)
-  const mmss = [Math.floor(n % 3600 / 60), n % 60].map(v => String(v).padStart(2,'0')).join(':')
-  return n >= 3600 ? Math.floor(n / 3600) + ':' + mmss : mmss
-}
-
 async function fullScreen() {
   if (document.fullscreenElement) {
     try { await document.exitFullscreen() } catch { /* Keep the current mode. */ }
@@ -204,12 +213,25 @@ async function fullScreen() {
   playerMode.value = 'expanded'
 }
 function keydown(e) {
-  if (e.key === 'Escape') {
-    if (fullscreen.value && chatOpen.value) closeChat()
-    else if (playerMode.value !== 'native') playerMode.value = 'inline'
-  }
+  if (e.defaultPrevented || e.isComposing || picker.value || document.querySelector('dialog[open], .account-menu[open]')) return
   controlsActivity()
+  if (e.key === 'Escape') {
+    if (infoOpen.value) infoOpen.value = false
+    else if (fullscreen.value && chatOpen.value) closeChat()
+    else if (fullscreen.value) fullScreen()
+    else if (floating.value) playerMode.value = 'inline'
+    else return
+    e.preventDefault()
+    return
+  }
+  shortcut(e)
 }
+watch(pipBody, (body, _, cleanup) => {
+  if (!body) return
+  const win = body.ownerDocument.defaultView
+  win.addEventListener('keydown', keydown)
+  cleanup(() => win.removeEventListener('keydown', keydown))
+})
 onMounted(() => {
   window.addEventListener('keydown', keydown)
   document.addEventListener('fullscreenchange', syncFullscreen)
@@ -231,8 +253,18 @@ onBeforeUnmount(() => {
           @click="inspectDirect" title="在新标签页检查直连地址，返回房间后会自动重试。">检查直连 ↗</a>
       </div>
     </div>
-    <div class="form-actions"><button v-if="movie" class="secondary" aria-haspopup="dialog" @click="openPicker"><Clapperboard :size="16"/>更换影片</button>
-    <button class="primary" :aria-expanded="sharing" @click="sharing = !sharing"><Link2 :size="16"/>邀请同看</button></div>
+    <div class="form-actions">
+      <button v-if="movie" type="button" class="stream-switch" role="switch" aria-label="5 分钟缓冲"
+        :aria-checked="streamEnabled" :disabled="!streamSupported" :data-status="streamStatus"
+        aria-describedby="stream-status" @click="toggleStream">
+        <span class="stream-track" aria-hidden="true"></span>
+        <span>5 分钟缓冲
+          <small id="stream-status" aria-live="polite"><TriangleAlert v-if="streamStatus === 'fallback' || !streamSupported" :size="13" aria-hidden="true"/>{{ streamSupported ? streamLabels[streamStatus] : '浏览器不支持' }}</small>
+        </span>
+      </button>
+      <button v-if="movie" class="secondary" aria-haspopup="dialog" @click="openPicker"><Clapperboard :size="16"/>更换影片</button>
+      <button class="primary" :aria-expanded="sharing" @click="sharing = !sharing"><Link2 :size="16"/>邀请同看</button>
+    </div>
   </div>
   <div v-if="sharing" class="share panel"><label for="share-url">{{ localInvite ? '异地邀请请先用双方都能访问的网址打开放映室。' : '把房间链接发给朋友，一起同步观看。' }}</label>
     <div><input id="share-url" ref="copyInput" :value="shareUrl" readonly @focus="$event.target.select()"><button class="secondary" @click="copyLink"><component :is="copied ? Check : Copy" :size="15"/>{{ copied ? '已复制' : '复制链接' }}</button></div>
@@ -258,31 +290,72 @@ onBeforeUnmount(() => {
           :aria-valuemin="minWidth" :aria-valuemax="cornerLimit(corner)" :aria-valuenow="placement.width" :aria-valuetext="placement.width + ' 像素宽'"
           title="拖动调整大小，方向键微调" @pointerdown="startGesture($event, corner)" @keydown="resizeWithKey($event, corner)"></span>
       </template>
-      <div class="screen-image">
-        <video :key="movie.id" ref="player" :muted="muted" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
+      <div class="screen-image" @wheel="wheel">
+        <video :key="movie.id" ref="player" :volume.prop="volume / 100" :muted.prop="muted" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
           @loadedmetadata="metadata" @canplay="align()" @timeupdate="elapsed = $event.target.currentTime"
           @ended="command('ended', duration)">
           <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" :key="trackURL" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleFailed = true"/>
         </video>
         <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" :key="trackURL" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100" @error="subtitleFailed = true"/>
         <p v-if="mediaError" class="screen-message">{{ mediaError }}</p>
-        <button v-else type="button" class="screen-toggle" :disabled="!connected || !duration" @click="toggle"
+        <button v-else type="button" class="screen-toggle" :disabled="!connected || !duration" @mousedown="pictureDown" @click="pictureClick" @dblclick="doubleClick"
           :aria-label="blocked ? '加入同步播放' : playing ? '暂停影片' : '播放影片'">
-          <span v-if="blocked || !playing" class="big-play" aria-hidden="true">
+          <span v-if="!canResume && (blocked || !playing)" class="big-play" aria-hidden="true">
             <Play :size="24" fill="currentColor"/><span v-if="blocked">加入同步播放</span>
           </span>
         </button>
-        <ChatDanmaku :key="movie.id" ref="danmaku" :messages="chat.messages"
+        <div v-if="canResume" class="resume-film" role="group" aria-label="房间续播">
+          <strong>{{ filmTitle(movie.videoName) }}</strong>
+          <p>上次观看至 <time>{{ clock(resumeAt) }}</time>
+            <span v-if="track && offset"> · 字幕{{ offset > 0 ? '延后' : '提前' }} {{ Math.abs(offset) }} 秒</span>
+          </p>
+          <div>
+            <button type="button" class="primary" @click="toggle"><Play :size="15" fill="currentColor"/>继续播放</button>
+            <button type="button" class="secondary" @click="command('restart')"><RotateCcw :size="15"/>从头开始</button>
+          </div>
+        </div>
+        <ChatDanmaku v-if="showDanmaku" :key="movie.id" ref="danmaku" :messages="chat.messages"
           :interactive="fullscreen && !chatOpen" @open="openChat"/>
+        <output v-if="notice" class="player-notice">{{ notice }}</output>
+        <section v-if="infoOpen" class="playback-info" aria-label="播放信息与快捷键">
+          <button type="button" aria-label="关闭播放信息" @click="infoOpen = false"><X :size="17"/></button>
+          <h3>本机播放信息</h3>
+          <p>{{ routeLabels[mediaRoute].label }} · {{ player?.videoWidth ? player.videoWidth + ' × ' + player.videoHeight : '正在读取影片' }}</p>
+          <p>5 分钟缓冲 · {{ streamLabels[streamStatus] }}　已缓冲 {{ clock(bufferedAhead(buffer.buffered, elapsed, duration)) }}</p>
+          <h3>房间同步</h3>
+          <p><kbd>空格</kbd>播放 / 暂停　<kbd>← →</kbd>跳转 5 秒</p>
+          <p><kbd>Shift + ← →</kbd>跳转 30 秒　<kbd>[ ]</kbd>字幕校准</p>
+          <h3>本机操作</h3>
+          <p><kbd>↑ ↓</kbd>音量　<kbd>M</kbd>静音　<kbd>F</kbd>全屏</p>
+          <p><kbd>C</kbd>字幕　<kbd>D</kbd>弹幕　<kbd>I</kbd>播放信息</p>
+        </section>
+        <div v-if="streamWarning" class="stream-warning">
+          <TriangleAlert :size="22" aria-hidden="true"/>
+          <div role="alert">
+            <strong>5 分钟缓冲{{ streamWarning.interrupted ? '已中断' : '开启失败' }}</strong>
+            <p>{{ streamWarning.reason }}已切换到普通播放。</p>
+          </div>
+          <button v-if="streamSupported" type="button" class="stream-retry" aria-label="重试 5 分钟缓冲" @click="retryStream">
+            <RotateCw :size="14" aria-hidden="true"/>重试
+          </button>
+          <button type="button" class="stream-dismiss" aria-label="关闭缓冲提示" @click="streamWarning = null">
+            <X :size="18" aria-hidden="true"/>
+          </button>
+        </div>
       </div>
       <div ref="controls" class="controls" @focusin="controlsActivity" @focusout="controlsActivity">
         <button :disabled="!connected || !duration || !!mediaError" @click="toggle" :aria-label="blocked ? '加入同步播放' : playing ? '暂停' : '播放'"><component :is="playing && !blocked ? Pause : Play" :size="19"/></button>
-        <span class="elapsed">{{ clock(draftTime ?? elapsed) }}</span>
-        <input type="range" class="seek" aria-label="播放进度" min="0" :max="duration || 1" step="0.01" :disabled="!connected || !duration" :value="draftTime ?? elapsed"
-          @input="draftTime = Number($event.target.value)" @change="seek" @pointercancel="draftTime = null">
-        <span class="elapsed">{{ clock(duration) }}</span>
-        <span class="media-route" role="status" :data-route="mediaRoute" :title="routeLabels[mediaRoute].detail">{{ routeLabels[mediaRoute].label }}</span>
-        <button @click="player.muted = !muted; muted = player.muted" :aria-label="muted ? '取消静音' : '静音'"><component :is="muted ? VolumeX : Volume2" :size="19"/></button>
+        <PlaybackTimeline :key="movieBase" :movie-base="movieBase" v-model="draftTime" :duration="duration" :elapsed="elapsed" :buffer="buffer"
+          :disabled="!connected || !duration" @seek="seek"/>
+        <button type="button" class="media-route" :data-route="mediaRoute" :aria-expanded="infoOpen" aria-label="播放信息与快捷键"
+          :title="routeLabels[mediaRoute].detail + ' · 播放信息与快捷键 (I)'" @click="infoOpen = !infoOpen">
+          <Keyboard :size="15"/>{{ routeLabels[mediaRoute].label }}
+        </button>
+        <div class="movie-volume">
+          <button type="button" @click="toggleMute" :aria-label="muted ? '取消静音' : '静音'" title="影片静音 (M)"><component :is="muted ? VolumeX : Volume2" :size="19"/></button>
+          <input class="console-slider" type="range" aria-label="影片音量" min="0" max="100" step="1"
+            :aria-valuetext="(muted ? 0 : volume) + '%'" :value="muted ? 0 : volume" @input="setVolume(Number($event.target.value))">
+        </div>
         <button v-if="fullscreen" ref="chatButton" :aria-expanded="chatOpen" aria-controls="room-chat" @click="chatOpen ? closeChat() : openChat()"
           :aria-label="chatOpen ? '收起聊天' : chat.unread.length ? '聊天，' + chat.unread.length + ' 条未读' : '聊天'">
           <MessageSquare :size="18"/><span v-if="chat.unread.length" class="chat-badge" aria-hidden="true">{{ chat.unread.length }}</span>

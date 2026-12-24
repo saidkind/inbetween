@@ -3,7 +3,9 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,17 +23,30 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch := make(chan struct{}, 1)
 	rm.mu.Lock()
+	// Scope queued controls to this SSE connection, including across restarts.
+	connection := strconv.FormatInt(time.Now().UnixNano(), 36)
+	if rm.connections == nil {
+		rm.connections = make(map[string]bool)
+	}
+	rm.connections[connection] = true
 	rm.viewers[ch] = auth.CurrentUser(r).Username
+	s.scheduleSave(rm)
 	rm.notify()
 	rm.mu.Unlock()
 	defer func() {
 		rm.mu.Lock()
 		defer rm.mu.Unlock()
 		delete(rm.viewers, ch)
-		if len(rm.viewers) == 0 && rm.playing {
-			rm.position = rm.state(time.Now()).Position
+		delete(rm.connections, connection)
+		if len(rm.viewers) == 0 && !rm.deleted {
+			now := time.Now()
+			rm.position = rm.positionAt(now)
 			rm.playing = false
+			rm.resume = rm.position > 0
 			rm.revision++
+			if err := rm.savePlayback(s.db, now); err != nil {
+				log.Printf("save last viewer position in room %s: %v", rm.id, err)
+			}
 		}
 		rm.notify()
 	}()
@@ -47,6 +62,7 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 		rm.mu.Lock()
 		deleted := rm.deleted
 		state := rm.state(time.Now())
+		state.Connection = connection
 		rm.mu.Unlock()
 		if deleted {
 			fmt.Fprint(w, "event: deleted\ndata: {}\n\n")

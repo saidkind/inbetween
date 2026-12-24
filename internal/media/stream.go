@@ -1,108 +1,162 @@
 package media
 
 import (
-	"bufio"
 	"bytes"
-	"context"
-	"encoding/json"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 
 	"inbetween/internal/httpx"
 )
 
-// StreamSegment is one playable fragment of the fragmented stream.
+// The first mapped track is always video. FFmpeg writes one global sidx per
+// track, followed by interleaved moof/mdat pairs starting at video keyframes.
+var fragmentOptions = []string{
+	"-movflags", "+frag_keyframe+delay_moov+default_base_moof+global_sidx",
+	"-min_frag_duration", "2000000",
+}
+
 type StreamSegment struct {
+	Offset   int64   `json:"offset"`
+	Size     int64   `json:"size"`
 	Duration float64 `json:"d"`
 }
 
-// StreamInfo describes a fragmented rendition: the codec string a MediaSource
-// needs, plus the duration of every segment in order.
 type StreamInfo struct {
 	Codecs   string          `json:"codecs"`
+	Size     int64           `json:"size"`
+	InitSize int64           `json:"initSize"`
 	Segments []StreamSegment `json:"segments"`
 }
 
-// Duration is the sum of the segment durations, i.e. the playable length.
 func (info StreamInfo) Duration() float64 {
-	total := 0.0
+	var total float64
 	for _, segment := range info.Segments {
 		total += segment.Duration
 	}
 	return total
 }
 
-// PrepareStream re-muxes the finished MP4 into fragmented MP4 segments. The
-// codecs are copied, so this costs disk time rather than encoding time, and the
-// result is what a player needs to buffer far ahead of the playhead.
-func PrepareStream(ctx context.Context, dir string) (StreamInfo, error) {
-	var info StreamInfo
-	out := filepath.Join(dir, "stream")
-	if err := os.RemoveAll(out); err != nil {
-		return info, err
-	}
-	if err := os.Mkdir(out, 0o700); err != nil {
-		return info, err
-	}
-	// Keep the playlist and working directory together so init.mp4 resolves
-	// to the same file whether FFmpeg uses the playlist path or its working directory.
-	const playlist = "index.m3u8"
-	err := runMediaInDir(ctx, out, "ffmpeg", "mov", "无法生成流式播放分片，请确认影片文件完整。", nil,
-		"-v", "error", "-nostdin", "-y", "-i", filepath.Join("..", "video.mp4"), "-map", "0", "-c", "copy",
-		"-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_list_size", "0",
-		"-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
-		"-hls_segment_filename", "seg%05d.m4s", playlist)
+var invalidIndex = errors.New("影片缺少有效的单文件分片索引")
+
+// ReadStream reads only the MP4 header and its embedded index. In particular,
+// no seek through the media payload or ffprobe process is needed for viewers.
+func ReadStream(path string) (StreamInfo, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return info, err
+		return StreamInfo{}, err
 	}
-	if info.Segments, err = readPlaylist(filepath.Join(out, playlist)); err != nil {
-		return info, err
-	}
-	if len(info.Segments) == 0 {
-		return info, httpx.InputError("影片没有可播放的分片。")
-	}
-	if info.Codecs, err = readCodecs(filepath.Join(out, "init.mp4")); err != nil {
-		return info, err
-	}
-	data, err := json.Marshal(info)
+	defer f.Close()
+	stat, err := f.Stat()
 	if err != nil {
-		return info, err
+		return StreamInfo{}, err
 	}
-	return info, os.WriteFile(filepath.Join(out, "index.json"), data, 0o600)
+	info := StreamInfo{Size: stat.Size()}
+	var pos int64
+	var endTime float64
+	for {
+		var header [8]byte
+		if _, err := io.ReadFull(f, header[:]); err != nil {
+			return StreamInfo{}, err
+		}
+		n := int64(binary.BigEndian.Uint32(header[:4]))
+		kind := string(header[4:])
+		if n < 8 || n > info.Size-pos {
+			return StreamInfo{}, invalidIndex
+		}
+		if kind == "moof" {
+			if info.Codecs == "" || len(info.Segments) == 0 || pos != info.Segments[0].Offset {
+				return StreamInfo{}, invalidIndex
+			}
+			// AAC can extend a little past the final video frame.
+			last := &info.Segments[len(info.Segments)-1]
+			last.Duration += max(0, endTime-info.Duration())
+			end := last.Offset + last.Size
+			if end < info.Size {
+				if _, err := f.ReadAt(header[:], end); err != nil || string(header[4:]) != "mfra" || int64(binary.BigEndian.Uint32(header[:4])) != info.Size-end {
+					return StreamInfo{}, invalidIndex
+				}
+			}
+			return info, nil
+		}
+		// Only handle the small 32-bit metadata boxes produced by our muxer.
+		if pos+n > 8<<20 || (kind != "ftyp" && kind != "moov" && kind != "sidx") {
+			return StreamInfo{}, invalidIndex
+		}
+		data := make([]byte, n-8)
+		if _, err := io.ReadFull(f, data); err != nil {
+			return StreamInfo{}, err
+		}
+		pos += n
+		switch kind {
+		case "moov":
+			info.Codecs, err = readCodecs(data)
+			if err != nil {
+				return StreamInfo{}, err
+			}
+			info.InitSize = pos
+		case "sidx":
+			segments, duration, err := readIndex(data, pos, info.Size)
+			if err != nil {
+				return StreamInfo{}, err
+			}
+			if len(info.Segments) == 0 {
+				info.Segments = segments
+			}
+			endTime = max(endTime, duration)
+		}
+	}
 }
 
-func readPlaylist(path string) ([]StreamSegment, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
+// Each reference describes the complete multiplexed fragment. Do not add
+// the audio references a second time. Offsets are relative to the box end.
+func readIndex(b []byte, boxEnd, fileSize int64) ([]StreamSegment, float64, error) {
+	be := binary.BigEndian
+	if len(b) < 24 || b[0] > 1 || be.Uint32(b[8:]) == 0 {
+		return nil, 0, invalidIndex
 	}
-	defer file.Close()
-	segments := []StreamSegment{}
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		after, ok := strings.CutPrefix(line, "#EXTINF:")
-		if !ok {
-			continue
+	scale := float64(be.Uint32(b[8:]))
+	ticks, skip := uint64(be.Uint32(b[12:])), uint64(be.Uint32(b[16:]))
+	p := 20
+	if b[0] == 1 {
+		if len(b) < 32 {
+			return nil, 0, invalidIndex
 		}
-		value, _, _ := strings.Cut(after, ",")
-		if d, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && d > 0 {
-			segments = append(segments, StreamSegment{Duration: d})
-		}
+		ticks, skip = be.Uint64(b[12:]), be.Uint64(b[20:])
+		p = 28
 	}
-	return segments, scanner.Err()
+	count := int(be.Uint16(b[p+2:]))
+	p += 4
+	if count == 0 || len(b) != p+count*12 || skip > uint64(fileSize-boxEnd) {
+		return nil, 0, invalidIndex
+	}
+	offset := boxEnd + int64(skip)
+	segments := make([]StreamSegment, 0, count)
+	var previous float64
+	for ; p < len(b); p += 12 {
+		size := int64(be.Uint32(b[p:]))
+		duration := be.Uint32(b[p+4:])
+		// High bit means a nested index, not a byte range containing media.
+		if size < 16 || size >= 1<<31 || size > fileSize-offset || duration == 0 {
+			return nil, 0, invalidIndex
+		}
+		ticks += uint64(duration)
+		end := float64(ticks) / scale
+		if end <= previous {
+			return nil, 0, invalidIndex
+		}
+		segments = append(segments, StreamSegment{Offset: offset, Size: size, Duration: end - previous})
+		offset += size
+		previous = end
+	}
+	return segments, previous, nil
 }
 
 // readCodecs turns the avcC/hvcC record in the init segment into the RFC 6381
 // string a MediaSource needs before it accepts the stream.
-func readCodecs(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
+func readCodecs(data []byte) (string, error) {
 	audio := ""
 	if bytes.Contains(data, []byte("mp4a")) {
 		audio = ",mp4a.40.2"

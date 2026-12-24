@@ -21,20 +21,17 @@ type screenings struct {
 }
 
 type room struct {
-	id, name   string
-	createdAt  time.Time
-	voice      voice.Call
-	movie      movie
-	mu         sync.Mutex
-	deleted    bool
-	playing    bool
-	position   float64
-	updated    time.Time
-	offset     float64
-	subtitleID string
-	revision   uint64
-	viewers    map[chan struct{}]string
-	chatSubs   map[chan chatEvent]struct{}
+	id, name  string
+	createdAt time.Time
+	voice     voice.Call
+	movie     movie
+	mu        sync.Mutex
+	deleted   bool
+	playback
+	saveTimer   *time.Timer
+	viewers     map[chan struct{}]string
+	connections map[string]bool
+	chatSubs    map[chan chatEvent]struct{}
 }
 
 type roomPresence struct {
@@ -57,14 +54,17 @@ func (rm *room) presence() roomPresence {
 }
 
 type snapshot struct {
+	Connection string `json:"connection,omitempty"`
 	SubtitleID string `json:"subtitleId"`
 	Movie      *movie `json:"movie"`
 	subtitleInfo
 	roomPresence
-	Playing  bool    `json:"playing"`
-	Position float64 `json:"position"`
-	Offset   float64 `json:"offset"`
-	Revision uint64  `json:"revision"`
+	Playing      bool    `json:"playing"`
+	Position     float64 `json:"position"`
+	Offset       float64 `json:"offset"`
+	Revision     uint64  `json:"revision"`
+	SeekRevision uint64  `json:"seekRevision"`
+	Resume       bool    `json:"resume"`
 }
 
 func (s *screenings) find(id string) (*room, bool) {
@@ -79,13 +79,10 @@ func (s *screenings) find(id string) (*room, bool) {
 
 // Call with rm.mu held. Position is measured at the instant of the snapshot.
 func (rm *room) state(now time.Time) snapshot {
-	position := rm.position
-	if rm.playing {
-		position += now.Sub(rm.updated).Seconds()
-	}
+	position := rm.positionAt(now)
 	track := rm.selectedSubtitle()
 	return snapshot{Movie: rm.currentMovie(), SubtitleID: track.ID, subtitleInfo: subtitleInfo{SubtitleName: track.Name, SubtitleKind: track.Kind}, Playing: rm.playing, Position: position,
-		Offset: rm.offset, Revision: rm.revision, roomPresence: rm.presence()}
+		Offset: rm.offset, Revision: rm.revision, SeekRevision: rm.seekRevision, Resume: rm.resume, roomPresence: rm.presence()}
 }
 
 func (rm *room) selectedSubtitle() subtitleTrack {
@@ -108,6 +105,7 @@ func (rm *room) notify() {
 }
 
 type command struct {
+	Connection string   `json:"connection,omitempty"`
 	SubtitleID string   `json:"subtitleId"`
 	MovieID    string   `json:"movieId"`
 	Action     string   `json:"action"`
@@ -117,11 +115,18 @@ type command struct {
 func (rm *room) apply(cmd command, now time.Time) error {
 	state := rm.state(now)
 	switch cmd.Action {
-	case "play":
+	case "restart", "play":
+		if cmd.Action == "restart" {
+			if rm.playing || !rm.resume {
+				return httpx.Problem{Status: 409, Message: "房间已开始放映或进度已变更。"}
+			}
+			rm.position = 0
+			rm.seekRevision++
+		}
 		if rm.playing {
 			return nil
 		}
-		rm.updated, rm.playing = now, true
+		rm.updated, rm.playing, rm.resume = now, true, false
 	case "pause":
 		rm.position, rm.playing = state.Position, false
 	case "seek", "offset", "shift", "ended":
@@ -134,7 +139,8 @@ func (rm *room) apply(cmd command, now time.Time) error {
 			if v < 0 {
 				return httpx.InputError("播放进度不能为负数。")
 			}
-			rm.position, rm.updated = v, now
+			rm.position, rm.updated, rm.resume = v, now, false
+			rm.seekRevision++
 		case "ended":
 			// Ignore an ended event if the other viewer has already sought away.
 			if !rm.playing || v <= 0 || state.Position < v-0.6 {
@@ -146,10 +152,21 @@ func (rm *room) apply(cmd command, now time.Time) error {
 		case "offset":
 			rm.offset = v
 		}
+		if cmd.Action == "offset" || cmd.Action == "shift" {
+			rm.rememberOffset(state.SubtitleID)
+		}
+	case "subtitle":
+		if _, ok := rm.movie.track(cmd.SubtitleID); !ok {
+			return httpx.InputError("这部影片没有这份字幕。")
+		}
+		if cmd.SubtitleID == state.SubtitleID {
+			return nil
+		}
+		rm.rememberOffset(state.SubtitleID)
+		rm.subtitleID, rm.offset = cmd.SubtitleID, rm.offsets[cmd.SubtitleID]
 	default:
 		return httpx.InputError("未知的放映操作。")
 	}
 	rm.revision++
-	rm.notify()
 	return nil
 }

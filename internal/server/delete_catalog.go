@@ -53,12 +53,27 @@ func recoverMovieDeletions(db *sql.DB, l library) error {
 		if !ok || !validID.MatchString(id) || !entry.IsDir() {
 			continue
 		}
-		if _, err = db.Exec("UPDATE screening_rooms SET movie_id='',subtitle_id='' WHERE movie_id=?", id); err != nil {
+		if err = forgetMovie(db, id); err != nil {
 			return err
 		}
 		cleanupDeletedMovie(filepath.Join(l.dir, entry.Name()))
 	}
 	return nil
+}
+
+func forgetMovie(db *sql.DB, id string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE screening_rooms SET movie_id='',subtitle_id='' WHERE movie_id=?", id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM room_playback WHERE movie_id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func cleanupDeletedMovie(path string) {
@@ -86,7 +101,7 @@ func (s *screenings) deleteMovie(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if _, err = s.db.ExecContext(r.Context(), "UPDATE screening_rooms SET movie_id='',subtitle_id='' WHERE movie_id=?", id); err != nil {
+	if err = forgetMovie(s.db, id); err != nil {
 		restoreErr := os.Rename(hidden, dir)
 		s.mu.Unlock()
 		httpx.Failure(w, errors.Join(err, restoreErr))
@@ -95,7 +110,7 @@ func (s *screenings) deleteMovie(w http.ResponseWriter, r *http.Request) {
 	for _, rm := range s.rooms {
 		rm.mu.Lock()
 		if rm.movie.ID == id {
-			rm.setMovie(movie{})
+			rm.setMovie(movie{}, playback{})
 		}
 		rm.mu.Unlock()
 	}

@@ -32,7 +32,7 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 	mux.HandleFunc("GET /api/movies/{id}/{kind}", l.media)
 	mux.HandleFunc("GET /api/movies/{id}/subtitles/{track}", l.subtitleFile)
 	mux.HandleFunc("GET /api/movies/{id}/stream", l.streamInfo)
-	mux.HandleFunc("GET /api/movies/{id}/stream/{file}", l.streamFile)
+	mux.HandleFunc("GET /api/movies/{id}/preview", l.preview)
 	settingsAPI := serverSettings{store: store, roomOrigin: publicOrigin}
 	mux.HandleFunc("GET /api/settings", settingsAPI.read)
 	mux.HandleFunc("PUT /api/admin/settings", auth.RequireAdmin(settingsAPI.update))

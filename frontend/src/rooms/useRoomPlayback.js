@@ -1,45 +1,71 @@
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
 import { apiFetch, checkSession } from '../shared/session.js'
 import { attachMoviePlayback } from './attachMoviePlayback.js'
+import { readStreamPreference, saveStreamPreference } from './useStreamPlayback.js'
 
 export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted, initialSubtitleId }) {
   const player = ref(null)
   const duration = ref(0)
   const elapsed = ref(0)
+  const buffer = shallowRef({ buffered: [], queued: [] })
   const draftTime = ref(null)
   const playing = ref(false)
   const connected = ref(false)
   const blocked = ref(false)
   const offset = ref(0)
+  const resumeAt = ref(0)
   const subtitleId = ref(initialSubtitleId || '')
   const viewerNames = ref(null)
   const error = ref('')
   const mediaError = ref('')
   const mediaRoute = ref('checking')
   const directOrigin = ref('')
+  const streamSupported = typeof globalThis.MediaSource?.isTypeSupported === 'function'
+  const streamEnabled = ref(streamSupported && readStreamPreference())
+  const streamStatus = ref('off')
+  const streamWarning = ref(null)
   let source, snapshot, receivedAt, activePlayback
   let queue = Promise.resolve()
   let disposed = false
+  let generation = 0
+  let pendingSeek = null
 
   function command(action, value) {
     if (!connected.value) return
     const movieId = movie.value?.id
     if (!movieId) return
-    const payload = { action, movieId }
+    const issued = generation
+    const payload = { action, movieId, connection: snapshot.connection }
     if (action === 'subtitle') payload.subtitleId = value
     else {
       payload.value = value
       if (action === 'shift' || action === 'offset') payload.subtitleId = subtitleId.value
     }
+    const seekRequest = action === 'seek' ? {} : null
+    if (seekRequest) pendingSeek = seekRequest
     queue = queue.then(async () => {
-      if (disposed || movie.value?.id !== movieId) return
+      if (disposed || !connected.value || issued !== generation || movie.value?.id !== movieId) return
       const r = await apiFetch(base + '/control', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
+      if (disposed || issued !== generation) return
       if (!r.ok) throw new Error()
+      if (seekRequest && seekRequest === pendingSeek) {
+        const revision = r.headers.get('X-Seek-Revision')
+        if (revision === null) pendingSeek = null
+        else {
+          seekRequest.revision = Number(revision)
+          align() // The matching SSE snapshot can arrive before the HTTP response.
+        }
+      }
       error.value = ''
-    }).catch(() => { error.value = '同步操作失败，请检查连接后重试。' })
+    }).catch(() => {
+      if (disposed || issued !== generation) return
+      if (seekRequest && seekRequest === pendingSeek) pendingSeek = null
+      align()
+      error.value = '同步操作失败，请检查连接后重试。'
+    })
     return queue
   }
   function localPlay() {
@@ -59,6 +85,13 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   function align(force = false) {
     const v = player.value
     if (!v || v.readyState < 1 || !snapshot || !connected.value || !duration.value) return
+    // canplay and heartbeats may still describe the old position. Wait for
+    // both the latest seek response and its room snapshot before correcting.
+    if (pendingSeek) {
+      if (pendingSeek.revision == null || snapshot.seekRevision < pendingSeek.revision) return
+      pendingSeek = null
+      force = false
+    }
     const target = targetPosition()
     const drift = target - v.currentTime
     // A viewer on the network buffers in chunks, so its clock lags by a fraction
@@ -100,23 +133,47 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       command('play')
     }
   }
-  function seek(e) {
-    const t = Number(e.target.value)
+  function seek(t) {
     draftTime.value = null
     if (connected.value) {
       player.value.currentTime = t
       elapsed.value = t
-      command('seek', t)
+      return command('seek', t)
     }
+  }
+  function toggleStream() {
+    if (!streamSupported) return
+    streamEnabled.value = !streamEnabled.value
+    saveStreamPreference(streamEnabled.value)
+    activePlayback?.setStreaming(streamEnabled.value)
+  }
+  function retryStream() {
+    if (streamEnabled.value && streamStatus.value === 'fallback') activePlayback?.setStreaming(true)
   }
   watch([player, movieBase], ([video, filmBase], _, onCleanup) => {
     if (!video || !filmBase) return
-    activePlayback = attachMoviePlayback(video, filmBase,
-      (route, origin) => { mediaRoute.value = route; directOrigin.value = origin || '' },
-      () => { mediaError.value = '' },
-      () => { mediaError.value = '无法读取影片，请确认此浏览器支持影片的编码。' },
-    )
-    onCleanup(() => { activePlayback.dispose(); activePlayback = null })
+    activePlayback = attachMoviePlayback(video, filmBase, {
+      onRoute(route, origin) { mediaRoute.value = route; directOrigin.value = origin || '' },
+      onReload() { mediaError.value = '' },
+      onMediaError() { mediaError.value = '无法读取影片，请确认此浏览器支持影片的编码。' },
+      onStreamStatus(status, reason) {
+        streamWarning.value = status === 'fallback'
+          ? { interrupted: streamStatus.value === 'active', reason }
+          : null
+        streamStatus.value = status
+      },
+      onBufferChange(value) { buffer.value = value },
+    })
+    activePlayback.setStreaming(streamEnabled.value)
+    if (!streamSupported && readStreamPreference()) {
+      streamWarning.value = { reason: '当前浏览器不支持分片播放。' }
+    }
+    onCleanup(() => {
+      activePlayback.dispose()
+      activePlayback = null
+      streamWarning.value = null
+      buffer.value = { buffered: [], queued: [] }
+    })
   }, { flush: 'post' })
   onMounted(() => {
     source = new EventSource(base + '/events')
@@ -131,13 +188,16 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       const wasConnected = connected.value
       const changedFilm = movie.value?.id !== next.movie?.id
       const expected = snapshot ? positionAt(now) : next.position
-      // The server samples position before delivery. A seek changes the revision,
-      // so a late heartbeat on the same timeline must not move our clock back.
-      if (wasConnected && !changedFilm && snapshot.playing && next.playing && next.revision === snapshot.revision) {
+      // Subtitle changes and delayed heartbeats must not rewind the room clock.
+      // Older servers only provide a general revision.
+      const sameTimeline = (next.seekRevision ?? next.revision) === (snapshot?.seekRevision ?? snapshot?.revision)
+      if (wasConnected && !changedFilm && snapshot.playing && next.playing && sameTimeline) {
         next.position = Math.max(expected, next.position)
       }
       const jumped = Math.abs(next.position - expected) > 0.25
       if (changedFilm) {
+        generation++
+        pendingSeek = null
         player.value?.pause()
         duration.value = elapsed.value = 0
         draftTime.value = null
@@ -153,12 +213,15 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       playing.value = next.playing
       viewerNames.value = next.viewerNames
       offset.value = next.offset
+      resumeAt.value = next.resume && !next.playing ? next.position : 0
       align(!wasConnected || jumped)
     }
     source.onerror = () => {
       if (source.readyState === EventSource.CLOSED) {
         apiFetch(base).then(response => { if (!disposed && response.status === 404) onDeleted() }).catch(() => {})
       } else checkSession().catch(() => {})
+      generation++
+      pendingSeek = null
       connected.value = false
       player.value?.pause()
       draftTime.value = null
@@ -168,6 +231,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     disposed = true
     source?.close()
   })
-  return { player, duration, elapsed, draftTime, playing, connected, blocked, offset, subtitleId, viewerNames,
+  return { player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+    streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
     error, mediaError, mediaRoute, directOrigin, inspectDirect: () => activePlayback?.inspectDirect(), command, align, metadata, toggle, seek }
 }
