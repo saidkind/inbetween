@@ -107,7 +107,7 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
         </select>
       </label>
       <p class="sync-note" :id="encodingHintId">{{ hevcMode === 'copy'
-        ? 'H.265 和兼容的 H.264 视频直接保留，其他视频转为 H.264。'
+        ? '保留 H.265 和兼容的 H.264，其他视频转为 H.264。观看时可在「画质与带宽」选择可用的 H.264 转码档位。'
         : '兼容的 H.264 视频直接保留，其他视频转为 H.264。' }}</p>
       <FileDrop kind="subtitle" optional multiple :files="subtitles" :disabled="progress !== null" @pick="picked('subtitle', $event)" @error="error = $event"/>
       <p class="error" v-if="movieIssue || error" role="alert"><CircleAlert :size="17"/>{{ movieIssue || error }}</p>

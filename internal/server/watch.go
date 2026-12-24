@@ -27,6 +27,7 @@ type watchReport struct {
 }
 
 type Reading struct {
+	Quality  string   `json:"quality,omitempty"`
 	State    string   `json:"state"`
 	Position float64  `json:"position"`
 	Duration float64  `json:"duration"`
@@ -291,7 +292,7 @@ func (s *screenings) reportWatch(w http.ResponseWriter, r *http.Request) {
 	if !httpx.ReadJSON(w, r, &input, "请检查播放状态。") {
 		return
 	}
-	if input.Position < 0 || input.Duration < 0 || input.Duration > 365*24*3600 ||
+	if len(input.Quality) > 32 || input.Position < 0 || input.Duration < 0 || input.Duration > 365*24*3600 ||
 		input.Position > input.Duration+1 || input.Ahead < 0 || input.Ahead > input.Duration+1 ||
 		input.Rate < 0.5 || input.Rate > 2 || (input.Speed != nil && *input.Speed < 0) {
 		httpx.Error(w, 400, "播放状态无效。")

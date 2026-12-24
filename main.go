@@ -20,6 +20,7 @@ import (
 
 	"inbetween/internal/auth"
 	"inbetween/internal/database"
+	"inbetween/internal/media"
 	"inbetween/internal/server"
 )
 
@@ -27,6 +28,8 @@ func main() {
 	addr := flag.String("addr", ":8787", "HTTP listen address")
 	dir := flag.String("data", "data", "movie library directory")
 	web := flag.String("web", "frontend/dist", "built Vue frontend directory")
+	checkTranscode := flag.Bool("check-transcode", false, "benchmark single-stream playback transcoding and exit")
+	disableQuality := flag.Bool("disable-quality", false, "disable per-viewer quality switching and video download limits")
 	admin := flag.String("init-admin", "", "initialize the first admin locally and exit (password on stdin)")
 	var direct directConfig
 	flag.StringVar(&direct.roomURL, "room-url", "", "public HTTPS room origin exposed by a TCP tunnel; enables TLS on -addr")
@@ -34,14 +37,20 @@ func main() {
 	flag.StringVar(&direct.cert, "direct-cert", "", "shared HTTPS certificate chain (PEM)")
 	flag.StringVar(&direct.key, "direct-key", "", "shared HTTPS private key (PEM)")
 	flag.Parse()
-	if err := run(*addr, *dir, *web, *admin, direct); err != nil {
+	if *checkTranscode {
+		if err := media.CheckTranscode(os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := run(*addr, *dir, *web, *admin, direct, *disableQuality); err != nil {
 		log.Fatal(err)
 	}
 }
 
 type directConfig struct{ roomURL, url, cert, key string }
 
-func run(addr, dir, web, admin string, config directConfig) error {
+func run(addr, dir, web, admin string, config directConfig, disableQuality bool) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -118,7 +127,7 @@ func run(addr, dir, web, admin string, config directConfig) error {
 	if room != nil {
 		publicOrigin = room.String()
 	}
-	handler, err := server.NewRoomHandler(db, accounts, dir, web, direct, publicOrigin)
+	handler, err := server.NewRoomHandler(db, accounts, dir, web, direct, publicOrigin, disableQuality)
 	if err != nil {
 		return err
 	}

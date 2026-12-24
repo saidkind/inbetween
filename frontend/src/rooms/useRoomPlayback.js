@@ -1,12 +1,22 @@
-import { ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
+import { reactive, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
 import { createPlaybackSync } from './playbackSync.js'
 import { readWatchStatus } from './watchStatus.js'
 import { apiFetch, checkSession } from '../shared/session.js'
-import { attachMoviePlayback } from './attachMoviePlayback.js'
+import { attachQualityPlayer, qualityDefaults, qualityName } from './movieQuality.js'
 import { readStreamPreference, saveStreamPreference } from './useStreamPlayback.js'
 
 export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted, initialSubtitleId, username }) {
   const player = ref(null)
+  const quality = reactive(qualityDefaults())
+  const qualityControls = {
+    load: () => activePlayback?.load(),
+    change: (id, limit) => activePlayback?.change(id, limit),
+    cancel: () => activePlayback?.cancel(),
+    retry: () => activePlayback?.retry(),
+    holdAndRetry: () => activePlayback?.retry(true),
+    diagnostics: () => activePlayback?.diagnostics(),
+    remember: value => activePlayback?.remember(value),
+  }
   const duration = ref(0)
   const elapsed = ref(0)
   const buffer = shallowRef({ buffered: [], queued: [] })
@@ -47,8 +57,15 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     try {
       const reading = readWatchStatus(v, {
         playing: playing.value, error: mediaError.value, blocked: blocked.value,
-        route: mediaRoute.value, stream: streamStatus.value, speed: activePlayback?.speed() ?? null, holding: sync.holding || catchingUp.value,
+        route: mediaRoute.value, stream: streamStatus.value, speed: activePlayback?.speed() ?? null, holding: quality.holding || sync.holding || catchingUp.value,
       })
+      reading.quality = quality.stopped ? '' : qualityName(quality.current)
+      if (quality.changing || quality.returning || quality.stopped) {
+        reading.position = elapsed.value
+        reading.duration = duration.value
+        reading.ahead = 0
+        reading.state = playing.value ? 'buffering' : 'loading'
+      }
       await apiFetch(base + '/watch', {
         method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...reading, movieId: movie.value.id, connection: snapshot.connection, round: snapshot.watch.round }),
@@ -62,7 +79,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
 
   function updateElapsed() {
     const v = player.value
-    if (!v || !v.readyState) return
+    if (!v || !v.readyState || quality.changing || quality.returning || quality.stopped) return
     elapsed.value = v.currentTime
     floor = Math.max(floor, v.currentTime)
   }
@@ -127,7 +144,8 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   }
   function align(force = false, intentional = false) {
     const v = player.value
-    if (!v || v.readyState < 1 || !snapshot || !connected.value || !duration.value) return
+    if (mediaError.value && v?.videoWidth === 0) return
+    if ((quality.holding && !intentional) || quality.changing || quality.returning || quality.stopped || !v || v.readyState < 1 || !snapshot || !connected.value || !duration.value) return
     // canplay and heartbeats may still describe the old position. Wait for
     // both the latest seek response and its room snapshot before correcting.
     clearTimeout(holdWake)
@@ -186,12 +204,34 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     }
   }
   function metadata() {
+    if (quality.changing || quality.stopped) return
     const d = player.value?.duration
     duration.value = Number.isFinite(d) ? d : 0
+    if (quality.returning && duration.value) {
+      // The room advanced while the old media element was being replaced.
+      // Restore its last position first and let normal drift correction resume.
+      player.value.currentTime = Math.min(duration.value, floor)
+      return
+    }
     align(true)
+  }
+  function canPlay() {
+    // Some browsers accept the AAC track of an HEVC movie and report
+    // canplay with no video track, without firing a media error.
+    const video = player.value
+    if (!quality.changing && !quality.stopped && quality.current.id === 'original' &&
+      video?.readyState >= 3 && video.videoWidth === 0 && video.videoHeight === 0) {
+      video.pause()
+      quality.returning = false
+      mediaError.value = '浏览器只识别了音轨，无法显示原画。'
+      return
+    }
+    if (quality.returning && player.value?.readyState >= 3 && !player.value.seeking) quality.returning = false
+    align()
   }
   function toggle() {
     if (!connected.value || !duration.value || mediaError.value) return
+    if ((quality.changing || quality.returning || quality.stopped || quality.holding) && !playing.value) return
     if (audience.value?.phase === 'ready') {
       const me = audience.value.people.find(p => p.username === username)
       return command(me?.ready ? 'unready' : 'ready')
@@ -218,7 +258,8 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     if (connected.value) {
       resetSpeed()
       floor = t
-      player.value.currentTime = t
+      if (player.value.readyState) player.value.currentTime = t
+      activePlayback?.jump(t)
       elapsed.value = t
       return command('seek', t)
     }
@@ -234,10 +275,40 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   }
   watch([player, movieBase], ([video, filmBase], _, onCleanup) => {
     if (!video || !filmBase) return
-    activePlayback = attachMoviePlayback(video, filmBase, {
+    activePlayback = attachQualityPlayer(video, filmBase, quality, {
+      username, room: base.split('/').at(-1),
+      long: () => streamEnabled.value,
+      connection: () => snapshot?.connection,
+      position: () => {
+        if ((!duration.value || mediaError.value) && snapshot) return positionAt(performance.now())
+        if (pendingSeek || quality.returning || quality.stopped) return floor
+        return Math.max(floor, video.readyState && !quality.changing ? video.currentTime : 0)
+      },
+      onJump(to) {
+        floor = elapsed.value = to
+        buffer.value = { buffered: [], queued: [] }
+      },
+      freeze(lastFrame) {
+        if (quality.changing || quality.stopped || video.readyState < 2 || video.seeking) return
+        // The compositor can already be displaying the next frame while
+        // currentTime still reports the audio clock just before that frame.
+        if (lastFrame > 0) floor = Math.max(floor, lastFrame + .001)
+        const still = video.parentElement?.querySelector('.quality-still')
+        if (!still) return
+        still.width = video.videoWidth
+        still.height = video.videoHeight
+        still.getContext('2d')?.drawImage(video, 0, 0)
+      },
+      ready() {
+        duration.value = quality.info.duration
+        updateElapsed()
+        resetSpeed()
+        align()
+        report()
+      },
       onRoute(route, origin) { mediaRoute.value = route; directOrigin.value = origin || '' },
       onReload() { updateElapsed(); mediaError.value = '' },
-      onMediaError() { mediaError.value = '无法读取影片，请确认此浏览器支持影片的编码。' },
+      onMediaError() { quality.returning = false; mediaError.value = '无法读取影片，请确认此浏览器支持影片的编码。' },
       onStreamStatus(status, reason) {
         streamWarning.value = status === 'fallback'
           ? { interrupted: streamStatus.value === 'active', reason }
@@ -246,7 +317,6 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       },
       onBufferChange(value) { buffer.value = value },
     })
-    activePlayback.setStreaming(streamEnabled.value)
     if (!streamSupported && readStreamPreference()) {
       streamWarning.value = { reason: '当前浏览器不支持分片播放。' }
     }
@@ -311,6 +381,10 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       offset.value = next.offset
       resumeAt.value = next.resume && !next.playing ? next.position : 0
       audience.value = next.watch ?? null
+      if (!changedFilm) {
+        activePlayback?.connect(next.connection)
+        if (intentional && !pendingSeek) activePlayback?.jump(next.position)
+      }
       align(!wasConnected || intentional, intentional)
       if (newRound) {
         reportRequest?.abort()
@@ -342,7 +416,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     reportRequest?.abort()
     source?.close()
   })
-  return { audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+  return { quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
     streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
-    error, mediaError, mediaRoute, directOrigin, inspectDirect: () => activePlayback?.inspectDirect(), command, align, metadata, toggle, seek }
+    error, mediaError, mediaRoute, directOrigin, inspectDirect: () => activePlayback?.inspectDirect(), command, align, canPlay, metadata, toggle, seek }
 }

@@ -115,6 +115,7 @@ func (s *screenings) deleteMovie(w http.ResponseWriter, r *http.Request) {
 		rm.mu.Unlock()
 	}
 	s.mu.Unlock()
+	s.pool.withdraw(id, "")
 	cleanupDeletedMovie(hidden)
 	w.WriteHeader(http.StatusNoContent)
 }

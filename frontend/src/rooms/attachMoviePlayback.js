@@ -85,7 +85,7 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     if (status === 'off' || status === 'fallback') {
       stopStream = null
       queued = []
-      if (video.src.startsWith('blob:')) loadFile()
+      if (video.src.startsWith('blob:') || (routeReady && !video.src)) loadFile()
       reportBuffer()
     }
     onStreamStatus(status, reason)
@@ -120,9 +120,9 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
 
   route.connect().then(() => {
     if (signal.aborted) return
-    loadFile()
     routeReady = true
     if (streamRequested) startStream()
+    else loadFile()
   })
   function dispose() {
     controller.abort()
@@ -131,5 +131,5 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     video.removeAttribute('src')
     video.load()
   }
-  return { inspectDirect, setStreaming, dispose, speed: () => stopStream ? meter.speed(performance.now()) : null }
+  return { inspectDirect, setStreaming, dispose, suspend: value => stopStream?.suspend?.(value), speed: () => stopStream ? meter.speed(performance.now()) : null }
 }

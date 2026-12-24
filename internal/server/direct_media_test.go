@@ -31,7 +31,7 @@ func TestDirectMovieRequiresGrantForMovieOriginAndLiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	main, err := NewRoomHandler(db, accounts, dir, t.TempDir(), direct, "")
+	main, err := NewRoomHandler(db, accounts, dir, t.TempDir(), direct, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

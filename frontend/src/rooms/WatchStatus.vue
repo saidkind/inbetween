@@ -44,6 +44,7 @@ const summary = computed(() => {
         </div>
         <template v-if="person.state">
           <div class="reading-line"><span>{{ routes[person.route] || '—' }}</span><span>近期下载 {{ speedLabel(person.speed) }}</span></div>
+          <div class="reading-line" v-if="person.quality"><span>播放画质</span><span>{{ person.quality }}</span></div>
           <div class="reading-line"><span>5 分钟缓冲 · {{ modes[person.stream] || '—' }}</span><span>连续可播 <b>{{ clock(person.ahead) }}</b></span></div>
         </template>
       </article>

@@ -1,4 +1,6 @@
 <script setup>
+import QualityPanel from './QualityPanel.vue'
+import { qualityName } from './movieQuality.js'
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, reactive, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
@@ -83,9 +85,9 @@ async function finishUpload() {
   if (selected) uploading.value = false
 }
 
-const { audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+const { quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
   streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
-  error, mediaError, mediaRoute, directOrigin, inspectDirect, command, align, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
+  error, mediaError, mediaRoute, directOrigin, inspectDirect, command, canPlay, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
   initialSubtitleId: props.room.subtitleId, username: props.username,
   onDeleted: () => emit('deleted'),
   onMovieChange(nextMovie) {
@@ -118,6 +120,7 @@ const screen = ref(null)
 const playerMode = ref('inline')
 const floating = computed(() => playerMode.value === 'floating')
 const fullscreen = computed(() => ['native', 'expanded'].includes(playerMode.value))
+const qualityOpen = ref(false)
 const watchOpen = ref(false)
 const waiting = computed(() => connected.value && !playing.value && !!audience.value?.phase)
 const stalled = computed(() => audience.value?.people.find(p => p.stallSeconds >= 3))
@@ -144,7 +147,7 @@ let idleTimer = null
 function controlsActivity() {
   controlsIdle.value = false
   clearTimeout(idleTimer)
-  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value && !watchOpen.value) {
+  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value && !watchOpen.value && !qualityOpen.value) {
     idleTimer = setTimeout(() => {
       controlsIdle.value = !controls.value?.querySelector(':focus-visible, .seek-preview')
     }, 3000)
@@ -155,17 +158,22 @@ function syncFullscreen() {
   else if (playerMode.value === 'native') playerMode.value = 'inline'
   controlsActivity()
 }
-watch([fullscreen, playing, blocked, chatOpen, infoOpen, watchOpen, mediaError], controlsActivity)
+watch([fullscreen, playing, blocked, chatOpen, infoOpen, watchOpen, qualityOpen, mediaError], controlsActivity)
 
+watch(qualityOpen, open => {
+  if (open) watchOpen.value = chatOpen.value = infoOpen.value = false
+})
+watch(movieBase, () => { qualityOpen.value = false })
 watch(watchOpen, open => {
+  if (open) qualityOpen.value = false
   if (open) chatOpen.value = infoOpen.value = false
 })
-watch(infoOpen, open => { if (open) watchOpen.value = false })
+watch(infoOpen, open => { if (open) qualityOpen.value = watchOpen.value = false })
 const danmaku = ref(null)
 const chat = reactive(useRoomChat(base, props.username, message => danmaku.value?.enqueue(message)))
 
 async function openChat() {
-  infoOpen.value = watchOpen.value = false
+  qualityOpen.value = infoOpen.value = watchOpen.value = false
   chatOpen.value = true
   await nextTick()
   chatPanel.value?.focusClose()
@@ -231,7 +239,8 @@ function keydown(e) {
   if (e.defaultPrevented || e.isComposing || picker.value || document.querySelector('dialog[open], .account-menu[open]')) return
   controlsActivity()
   if (e.key === 'Escape') {
-    if (watchOpen.value) watchOpen.value = false
+    if (qualityOpen.value) qualityOpen.value = false
+    else if (watchOpen.value) watchOpen.value = false
     else if (infoOpen.value) infoOpen.value = false
     else if (fullscreen.value && chatOpen.value) closeChat()
     else if (fullscreen.value) fullScreen()
@@ -240,7 +249,7 @@ function keydown(e) {
     e.preventDefault()
     return
   }
-  shortcut(e)
+  if (!qualityOpen.value) shortcut(e)
 }
 watch(pipBody, (body, _, cleanup) => {
   if (!body) return
@@ -306,14 +315,20 @@ onBeforeUnmount(() => {
           :aria-valuemin="minWidth" :aria-valuemax="cornerLimit(corner)" :aria-valuenow="placement.width" :aria-valuetext="placement.width + ' 像素宽'"
           title="拖动调整大小，方向键微调" @pointerdown="startGesture($event, corner)" @keydown="resizeWithKey($event, corner)"></span>
       </template>
-      <div class="screen-image" @wheel="wheel">
+      <div class="screen-image" :class="{ 'switching-quality': quality.changing || quality.returning || quality.stopped }" @wheel="wheel"
+        @pointerdown="!$event.target.closest('.quality-panel') && (qualityOpen = false)">
+        <canvas class="quality-still" :key="movie.id + '-still'" aria-hidden="true"></canvas>
         <video :key="movie.id" ref="player" :volume.prop="volume / 100" :muted.prop="muted" :preservesPitch.prop="true" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
-          @loadedmetadata="metadata" @canplay="align()" @timeupdate="updateElapsed" @waiting="report" @playing="report" @seeked="report"
-          @ended="command('ended', duration)">
+          @loadedmetadata="metadata" @canplay="canPlay" @timeupdate="updateElapsed" @waiting="report" @playing="report" @seeked="report"
+          @ended="!quality.changing && !quality.returning && !quality.stopped && player?.ended && command('ended', duration)">
           <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" :key="trackURL" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleFailed = true"/>
         </video>
         <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" :key="trackURL" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100" @error="subtitleFailed = true"/>
-        <p v-if="mediaError" class="screen-message">{{ mediaError }}</p>
+        <div v-if="mediaError" class="screen-message">
+          {{ mediaError }}
+          <button v-if="streamSupported && connected && !quality.pending" type="button" class="stream-retry"
+            @click="qualityOpen = true">选择 H.264 转码画质</button>
+        </div>
         <button v-else type="button" class="screen-toggle" :disabled="!connected || !duration" @mousedown="pictureDown" @click="pictureClick" @dblclick="doubleClick"
           :aria-label="waiting ? playLabel : blocked ? '加入同步播放' : playing ? '暂停影片' : '播放影片'">
           <span v-if="!waiting && !canResume && (blocked || !playing)" class="big-play" aria-hidden="true">
@@ -348,7 +363,15 @@ onBeforeUnmount(() => {
           <p><kbd>↑ ↓</kbd>音量　<kbd>M</kbd>静音　<kbd>F</kbd>全屏</p>
           <p><kbd>C</kbd>字幕　<kbd>D</kbd>弹幕　<kbd>I</kbd>播放信息</p>
         </section>
-        <div v-if="streamWarning" class="stream-warning">
+        <QualityPanel v-if="qualityOpen" :state="quality" :controls="qualityControls" :supported="streamSupported" :streaming="streamEnabled"
+          :ahead="bufferedAhead(buffer.buffered, elapsed, duration)" :route="routeLabels[mediaRoute].label" @close="qualityOpen = false" @stream="toggleStream"/>
+        <div v-else-if="quality.issue" class="stream-warning">
+          <TriangleAlert :size="20"/><div role="alert"><strong>画质设置未生效</strong><p>{{ quality.issue }}</p></div>
+          <button class="stream-retry" type="button" @click="qualityOpen = true">查看设置</button>
+          <button v-if="!quality.stopped" class="stream-dismiss" aria-label="关闭画质提示" type="button" @click="quality.issue = ''"><X :size="16"/></button>
+        </div>
+        <output v-else-if="(quality.pending || quality.returning) && !notice" class="player-notice">{{ quality.changing || quality.returning ? '正在对齐画面…' : '正在准备新画质…' }}</output>
+        <div v-else-if="streamWarning" class="stream-warning">
           <TriangleAlert :size="22" aria-hidden="true"/>
           <div role="alert">
             <strong>5 分钟缓冲{{ streamWarning.interrupted ? '已中断' : '开启失败' }}</strong>
@@ -366,6 +389,10 @@ onBeforeUnmount(() => {
         <button :disabled="!connected || !duration || !!mediaError" @click="toggle" :aria-label="playLabel"><component :is="playing && !blocked ? Pause : Play" :size="19"/></button>
         <PlaybackTimeline :key="movieBase" :movie-base="movieBase" v-model="draftTime" :duration="duration" :elapsed="elapsed" :buffer="buffer"
           :disabled="!connected || !duration" @seek="seek"/>
+        <button type="button" class="media-route quality-toggle" aria-label="画质与带宽" :aria-expanded="qualityOpen"
+          :disabled="!connected" title="画质与带宽 · 仅本机" @click="qualityOpen = !qualityOpen">
+          {{ quality.stopped ? '选择画质' : qualityName(quality.current) }}
+        </button>
         <button type="button" class="media-route" :data-route="mediaRoute" :aria-expanded="infoOpen" aria-label="播放信息与快捷键"
           :title="routeLabels[mediaRoute].detail + ' · 播放信息与快捷键 (I)'" @click="infoOpen = !infoOpen">
           <Keyboard :size="15"/>{{ routeLabels[mediaRoute].label }}

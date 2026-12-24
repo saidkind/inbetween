@@ -21,7 +21,7 @@ export function saveStreamPreference(enabled) {
   } catch { /* The switch still works for this room without storage. */ }
 }
 
-function updateBuffer(buffer, operation, signal) {
+export function updateBuffer(buffer, operation, signal) {
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       buffer.removeEventListener('updateend', done)
@@ -43,6 +43,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
   const controller = new AbortController()
   const { signal } = controller
   let timer, objectUrl, source, buffer
+  let suspended = false
   let active = false
   const startupTimer = setTimeout(() => fallback('启动超时，请检查网络连接后重试。'), 30000)
   const starts = []
@@ -140,7 +141,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
       while (!signal.aborted) {
         let index = next
         while (pending.has(index) || resident(index)) index++
-        if (index >= starts.length || starts[index] > video.currentTime + AHEAD_SECONDS) break
+        if (index >= starts.length || starts[index] > video.currentTime + (suspended ? 8 : AHEAD_SECONDS)) break
         const request = new AbortController()
         transfer = { index, request }
         try {
@@ -287,6 +288,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
     } catch (err) { fallback('无法使用这部影片的分片索引。', err) }
   }
 
+  dispose.suspend = value => { suspended = value; if (buffer && !value) pump() }
   checkStream()
   return dispose
 }

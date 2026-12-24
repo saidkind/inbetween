@@ -13,10 +13,10 @@ import (
 )
 
 func NewHandler(db *sql.DB, accounts *auth.Service, dataDir, web string) (http.Handler, error) {
-	return NewRoomHandler(db, accounts, dataDir, web, nil, "")
+	return NewRoomHandler(db, accounts, dataDir, web, nil, "", false)
 }
 
-func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, direct *DirectMedia, publicOrigin string) (http.Handler, error) {
+func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, direct *DirectMedia, publicOrigin string, disableQuality bool) (http.Handler, error) {
 	store, err := settings.Open(db)
 	if err != nil {
 		return nil, err
@@ -40,6 +40,8 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 	if err != nil {
 		return nil, err
 	}
+	rooms.registerQuality(mux)
+	rooms.pool.disabled = disableQuality
 	mux.HandleFunc("DELETE /api/rooms/{id}", auth.RequireAdmin(rooms.deleteRoom))
 	mux.HandleFunc("DELETE /api/movies/{id}", auth.RequireAdmin(rooms.deleteMovie))
 	mux.HandleFunc("GET /api/rooms", rooms.listRooms)

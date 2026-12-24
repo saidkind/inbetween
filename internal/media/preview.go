@@ -9,9 +9,9 @@ import (
 	"inbetween/internal/httpx"
 )
 
-// Preview requests are expendable. Bound CPU use independently from uploads
-// and stop the decoder as soon as the viewer moves on.
+// Keep one preview decoder available while both encoding slots are occupied.
 var previewSlots = make(chan struct{}, 2)
+var busyPreview = make(chan struct{}, 1)
 
 func PreviewFrame(ctx context.Context, path string, ms int64, quick bool) ([]byte, error) {
 	select {
@@ -19,6 +19,14 @@ func PreviewFrame(ctx context.Context, path string, ms int64, quick bool) ([]byt
 		defer func() { <-previewSlots }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if len(conversionSlots) == cap(conversionSlots) {
+		select {
+		case busyPreview <- struct{}{}:
+			defer func() { <-busyPreview }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	data, err := decodePreview(ctx, path, ms, quick)
 	// Some films start with audio only. Keep the first visible picture

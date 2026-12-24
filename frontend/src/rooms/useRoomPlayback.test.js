@@ -226,3 +226,67 @@ test('reaching the last frame slightly before the room never restarts the video'
   assert.equal(video.paused, true)
   assert.equal(video.currentTime, video.duration)
 })
+
+test('handoff ignores empty metadata and restores the last viewed position before normal sync', t => {
+  const { room, video, receive } = mountRoom(t)
+  video.currentTime = 122.45
+  room.updateElapsed()
+  room.quality.changing = true
+  video.paused = true
+  video.currentTime = 0
+  video.duration = NaN
+  room.metadata()
+  room.updateElapsed()
+  receive(2900, 122.9)
+  assert.equal(room.elapsed.value, 122.45)
+  assert.equal(room.duration.value, 600)
+  assert.equal(video.paused, true)
+  room.quality.changing = false
+  room.quality.returning = true
+  video.duration = 600
+  room.metadata()
+  assert.equal(video.currentTime, 122.45)
+  room.canPlay()
+  assert.equal(video.currentTime, 122.45)
+  assert.equal(video.paused, false)
+  assert.equal(video.playbackRate, 1.02)
+})
+
+test('a room pause received while replacing a source wins over a stale play intent', t => {
+  const { room, video, receive } = mountRoom(t)
+  room.quality.changing = true
+  video.paused = true
+  receive(1200, 121.2, 2, false, { seekRevision: 1 })
+  video.currentTime = 121.2
+  room.quality.changing = false
+  room.canPlay()
+  assert.equal(video.paused, true)
+  assert.equal(video.currentTime, 121.2)
+  assert.equal(room.playing.value, false)
+})
+
+test('a local pause for a slow candidate does not restart on the next heartbeat', t => {
+  const { room, video, receive } = mountRoom(t)
+  room.quality.holding = true
+  video.paused = true
+  receive(7000, 127)
+  room.canPlay()
+  assert.equal(video.paused, true)
+  assert.equal(video.currentTime, 120)
+  assert.equal(room.playing.value, true)
+})
+
+test('AAC-only playback of an unsupported movie exposes the quality fallback and stays paused locally', t => {
+  const { room, video, receive } = mountRoom(t)
+  video.videoWidth = video.videoHeight = 0
+  room.canPlay()
+  assert.match(room.mediaError.value, /音轨/)
+  receive(5000, 125)
+  assert.equal(video.paused, true)
+  assert.equal(room.playing.value, true)
+  room.mediaError.value = ''
+  video.videoWidth = 1280
+  video.videoHeight = 720
+  room.canPlay()
+  assert.equal(video.paused, false)
+})

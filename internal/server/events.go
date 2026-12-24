@@ -41,6 +41,7 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 		defer rm.mu.Unlock()
 		delete(rm.viewers, ch)
 		delete(rm.connections, connection)
+		s.pool.withdraw("", connection)
 		s.viewerLeft(rm, peer, time.Now())
 		if len(rm.viewers) == 0 && !rm.deleted {
 			now := time.Now()

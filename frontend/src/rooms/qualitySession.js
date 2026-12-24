@@ -1,0 +1,348 @@
+import { apiFetch } from '../shared/session.js'
+import { bufferedRanges, bufferedAhead } from './playbackBuffer.js'
+import { transferMeter } from './watchStatus.js'
+import { updateBuffer } from './useStreamPlayback.js'
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const queueBytes = 128 * 1024 * 1024
+
+async function json(url, signal, method, data) {
+  const response = await apiFetch(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(url.endsWith('/qualities') ? 50000 : 20000)]), method,
+    ...(data && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw Object.assign(new Error(body?.error || '无法读取画质设置。'), { status: response.status })
+  }
+  if (response.status !== 204) return response.json()
+}
+
+export function fetchQualities(base, signal) {
+  return json(base + '/qualities', signal)
+}
+
+// Original ranges use the embedded index. An encoder run has an independent
+// initialization segment, numbering and clock. Never combine their bytes.
+export function verifyPart(part, header, length) {
+  if (length !== part.size || !Number.isSafeInteger(length) || length <= 0) throw new Error('分片长度不正确。')
+  if (part.seq === 0) return
+  const view = new DataView(header)
+  if (view.byteLength < 24 || view.getUint32(4) !== 0x6d6f6f66 || view.getUint32(12) !== 0x6d666864 ||
+      view.getUint32(20) !== part.seq) throw new Error('收到重复或乱序分片，已阻止写入。')
+}
+
+export function checkNext(previous, part) {
+  if (!Number.isSafeInteger(part.seq) || part.seq < 1 || !Number.isFinite(part.start) || !Number.isFinite(part.end) ||
+      part.start < 0 || part.end <= part.start || (previous && (part.seq !== previous.seq + 1 ||
+      Math.abs(previous.end - part.start) > 0.0001))) throw new Error('视频时间轴不连续，已停止追加。')
+}
+
+async function readPart(path, part, run, size, signal) {
+  const range = run ? null : 'bytes=' + part.offset + '-' + (part.offset + part.size - 1)
+  const controller = new AbortController()
+  const reset = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 20000) }
+  let timer
+  reset()
+  try {
+    const url = path + (range ? '/source' : part.seq ? '/segments/' + part.seq : '/init')
+    const r = await apiFetch(url, { signal: AbortSignal.any([signal, controller.signal]), headers: range ? { Range: range } : {} })
+    if (r.status >= 400 && r.status < 500) throw Object.assign(new Error('播放会话已失效，请重试。'), { status: r.status })
+    if (r.status >= 500) throw new Error('服务器暂时无法提供视频分片，请稍后重试。')
+    if (range ? r.status !== 206 || r.headers.get('Content-Range') !== range.replace('=', ' ') + '/' + size :
+      r.status !== 200 || r.headers.get('X-Playback-Run') !== run || r.headers.get('X-Playback-Seq') !== String(part.seq)) {
+      throw new Error('分片来源或范围已改变。')
+    }
+    const reader = r.body.getReader()
+    const chunks = []
+    let received = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      reset()
+      received += value.byteLength
+      if (received > part.size) throw new Error('分片超过预期长度。')
+      chunks.push(value)
+    }
+    const blob = new Blob(chunks)
+    verifyPart(part, await blob.slice(0, 24).arrayBuffer(), received)
+    return blob
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
+}
+
+function until(target, event, signal, ms = 12000) {
+  return new Promise((resolve, reject) => {
+    const abort = () => { cleanup(); reject(new Error('画质切换中断，请重试。')) }
+    const done = () => { cleanup(); resolve() }
+    const timer = setTimeout(abort, ms)
+    function cleanup() {
+      clearTimeout(timer)
+      target.removeEventListener(event, done)
+      target.removeEventListener('error', abort)
+      signal.removeEventListener('abort', abort)
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    target.addEventListener(event, done)
+    target.addEventListener('error', abort)
+  })
+}
+
+export function qualitySession(video, base, info, request, hooks) {
+  const controller = new AbortController()
+  const signal = controller.signal
+  const controlled = request.profile !== 'original'
+  let meter = transferMeter()
+  let appliedRevision = request.revision
+  const queue = []
+  let creating, path, run, hardware, init, codecs, index, cursor, manifest = [], finished = false, origin = 0
+  let previous, queuedBytes = 0, url, source, buffer, interval, renew, working, active, pausedFetch = false
+  let long = hooks.long()
+  let downloadedTo = request.position
+  let initBlob, firstMs, encoder, acceleration, encoderSpeed, bytes = 0, seconds = 0
+  async function retryDownload(operation) {
+    for (let i = 0; ; i++) {
+      signal.throwIfAborted()
+      try { return await operation() }
+      catch (e) {
+        if (signal.aborted || i === 2 || (e.status >= 400 && e.status < 500)) throw e
+        if (active && globalThis.navigator?.onLine === false) {
+          // Preserve data already queued during a temporary network outage.
+          await until(globalThis, 'online', signal, 45000)
+        } else await sleep(350 * (i + 1))
+      }
+    }
+  }
+  const patch = data => json(path, signal, 'PATCH', data)
+  async function release() {
+    // Keep the lease until its creation response has arrived. Otherwise
+    // a third rapid selection could temporarily exceed two sessions.
+    try {
+      if (creating) await creating
+      if (path) await fetch(path, { method: 'DELETE', keepalive: true, signal: AbortSignal.timeout(4000) })
+    } catch { /* Disconnected viewers also have a short server lease. */ }
+  }
+  function dispose() {
+    if (signal.aborted) return
+    controller.abort()
+    clearInterval(interval)
+    clearInterval(renew)
+    if (url) URL.revokeObjectURL(url)
+    queue.length = 0
+    return release()
+  }
+  function fail(error) {
+    if (!signal.aborted) hooks.failed(error)
+  }
+  function piece(part) {
+    return retryDownload(async () => {
+      const start = performance.now(), sample = meter
+      const blob = await readPart(path, part, run, index?.size, signal)
+      sample.add(blob.size, start, performance.now())
+      return blob
+    })
+  }
+  async function refresh() {
+    const suffix = previous ? '?from=' + (previous.seq + 1) : ''
+    const m = await retryDownload(() => json(path + '/manifest' + suffix, signal))
+    if (!m.run || !Number.isFinite(m.origin) || m.origin < 0 || !Array.isArray(m.segments) ||
+        (m.segments.length && (m.init?.seq !== 0 || !m.init.codecs || !m.init.size)) ||
+        (previous && (m.run !== run || m.origin !== origin || m.init.codecs !== codecs))) throw new Error('转码来源已失效。')
+    run = m.run
+    hardware = m.hardware
+    encoder = m.encoder
+    acceleration = m.acceleration
+    firstMs = m.firstMs
+    encoderSpeed = m.speed
+    origin = m.origin
+    manifest = m.segments
+    finished = m.finished
+    init = m.init
+    codecs = init.codecs
+  }
+  function end() {
+    return controlled ? finished && !manifest.length : cursor >= index.segments.length
+  }
+  async function download() {
+    let part
+    if (controlled) {
+      if (!manifest.length) {
+        await refresh()
+        if (!manifest.length) return false
+      }
+      part = manifest[0]
+    } else {
+      const original = index.segments[cursor]
+      if (!Number.isSafeInteger(original.offset) || original.offset < index.initSize || !Number.isSafeInteger(original.size) ||
+          original.size < 24 || original.offset + original.size > index.size ||
+          (previous && original.offset !== previous.offset + previous.size)) throw new Error('原片索引范围异常。')
+      const start = previous?.end ?? origin
+      part = { ...original, seq: cursor + 1, start, end: start + original.d }
+    }
+    checkNext(previous, part)
+    if (!Number.isSafeInteger(part.size) || part.size <= 0 || part.size > queueBytes) throw new Error('视频分片大小超出缓冲区限制。')
+    if (queuedBytes + part.size > queueBytes) return false
+    const blob = await piece(part)
+    signal.throwIfAborted()
+    bytes += blob.size
+    seconds += part.end - part.start
+    if (controlled) manifest.shift()
+    else cursor++
+    previous = part
+    downloadedTo = part.end
+    queue.push({ part, blob })
+    queuedBytes += blob.size
+    return true
+  }
+  async function prepare() {
+    // If cancellation races POST, still read the id and release the lease.
+    creating = json(base + '/playbacks', AbortSignal.timeout(20000), 'POST', request).then(result => {
+      path = base + '/playbacks/' + result.id
+    })
+    await creating
+    signal.throwIfAborted()
+    renew = setInterval(() => {
+      if (globalThis.navigator?.onLine === false) return
+      retryDownload(() => patch({ position: active ? video.currentTime : request.position })).catch(fail)
+    }, 15000)
+    if (controlled) {
+      const deadline = performance.now() + 15000
+      do {
+        await refresh()
+        if (manifest.length) break
+        if (finished) throw new Error('当前进度已到片尾。')
+        if (performance.now() > deadline) throw new Error('服务器未能及时生成首片，请稍后重试。')
+        await sleep(150)
+      } while (!signal.aborted)
+    } else {
+      index = await json(base + '/stream', signal)
+      if (!index.segments?.length || !Number.isSafeInteger(index.size) || !Number.isSafeInteger(index.initSize) ||
+          index.initSize <= 0 || index.initSize > index.size) throw new Error('原画分片不可用。')
+      codecs = index.codecs
+      init = { offset: 0, size: index.initSize, seq: 0 }
+      cursor = 0
+      while (cursor + 1 < index.segments.length && origin + index.segments[cursor].d < request.position - .25) {
+        origin += index.segments[cursor++].d
+      }
+    }
+    if (!codecs || !MediaSource.isTypeSupported('video/mp4; codecs="' + codecs + '"')) throw new Error('浏览器不支持该分片格式。')
+    initBlob = await piece(init)
+    const deadline = performance.now() + 10000
+    const target = hooks.position()
+    do {
+      if (!await download()) {
+        if (queue.length && (!controlled || manifest.length)) break
+        await sleep(150)
+      }
+      if (!end() && performance.now() > deadline && hooks.position() > target + .5) {
+        if (downloadedTo >= hooks.position() + 1) break
+        throw Object.assign(new Error('下载速度跟不上当前进度，可先暂停本机画面再切换。'), { slow: true })
+      }
+    } while (!end() && downloadedTo < hooks.position() + 8 && queuedBytes < queueBytes)
+    if (!queue.length || downloadedTo + .1 < hooks.position() || (!end() && downloadedTo < hooks.position() + .25)) throw new Error('当前进度已变化，请重试。')
+  }
+
+  function report() {
+    if (!active) return
+    const queued = queue.length ? [{ start: queue[0].part.start, end: queue.at(-1).part.end }] : []
+    hooks.buffer({ buffered: bufferedRanges(video.buffered), queued })
+  }
+  async function append() {
+    const item = queue[0]
+    const bytes = await item.blob.arrayBuffer()
+    signal.throwIfAborted()
+    await updateBuffer(buffer, () => buffer.appendBuffer(bytes), signal)
+    signal.throwIfAborted()
+    queue.shift()
+    queuedBytes -= item.blob.size
+    report()
+  }
+  async function pump() {
+    if (working || signal.aborted || video.seeking) return
+    working = true
+    try {
+      while (!signal.aborted) {
+        const now = video.currentTime
+        const ahead = bufferedAhead(bufferedRanges(video.buffered), now, info.duration)
+        if (video.seeking) break
+        if (queue.length && ahead < 75) {
+          if (buffer.buffered.length && now - buffer.buffered.start(0) > 65) {
+            await updateBuffer(buffer, () => buffer.remove(0, now - 45), signal)
+          }
+          try { await append(); continue }
+          catch (err) {
+            if (err.name !== 'QuotaExceededError') throw err
+            if (buffer.buffered.length && now > buffer.buffered.start(0) + 16) {
+              await updateBuffer(buffer, () => buffer.remove(0, now - 12), signal)
+              continue
+            }
+          }
+        }
+        if (end()) {
+          if (!queue.length && source.readyState === 'open') source.endOfStream()
+          break
+        }
+        if (queuedBytes >= queueBytes || downloadedTo > now + (pausedFetch ? 8 : long ? 300 : 20)) break
+        if (!await download()) break
+        report()
+      }
+    } catch (err) { fail(err) }
+    finally { working = false }
+  }
+  async function mount(at) {
+    signal.throwIfAborted()
+    source = new MediaSource()
+    url = URL.createObjectURL(source)
+    const opened = until(source, 'sourceopen', signal)
+    video.src = url
+    await opened
+    signal.throwIfAborted()
+    source.duration = info.duration
+    // Establish the default playback start while HAVE_NOTHING still holds.
+    // Otherwise Chrome may decode and present the preroll keyframe between
+    // two append callbacks, even while the new video is paused and hidden.
+    video.currentTime = at
+    buffer = source.addSourceBuffer('video/mp4; codecs="' + codecs + '"')
+    if (controlled) buffer.timestampOffset = origin
+    const bytes = await initBlob.arrayBuffer()
+    signal.throwIfAborted()
+    await updateBuffer(buffer, () => buffer.appendBuffer(bytes), signal)
+    while (queue.length) await append()
+    signal.throwIfAborted()
+    if (end()) source.endOfStream()
+    const ranges = bufferedRanges(video.buffered)
+    if (!ranges.some(r => r.start <= at + .12 && r.end >= at - .1)) throw new Error('新分片未覆盖当前画面，请重试。')
+    const target = Math.min(at, video.duration)
+    if (Math.abs(video.currentTime - target) > .001) video.currentTime = target
+    if (video.seeking) await until(video, 'seeked', signal)
+    if (video.readyState < 2) await until(video, 'loadeddata', signal)
+    signal.throwIfAborted()
+    if (video.currentTime + .001 < Math.min(at, video.duration)) throw new Error('检测到进度回退，已中止切换。')
+    active = true
+    video.addEventListener('error', () => fail(new Error('浏览器无法解码当前画质。')), { signal })
+    video.addEventListener('seeking', () => {
+      if (!bufferedRanges(video.buffered).some(r => r.start <= video.currentTime && video.currentTime < r.end) &&
+          video.currentTime < info.duration - .05) hooks.seek(video.currentTime)
+    }, { signal })
+    video.addEventListener('timeupdate', report, { signal })
+    interval = setInterval(pump, 300)
+    report()
+    pump()
+  }
+  return { prepare, mount, dispose, get hardware() { return hardware },
+    async limit(limit, revision) {
+      await patch({ limit, revision })
+      // A request already in flight can contain bytes sent at the old
+      // rate. Only show measurements initiated under the new ceiling.
+      if (revision > appliedRevision) {
+        appliedRevision = revision
+        meter = transferMeter()
+      }
+    },
+    setStreaming(value) { long = value },
+    suspend(value) { pausedFetch = value },
+    stats: () => ({ firstMs, encoder, acceleration, encoderSpeed, bytes, seconds, bitrate: seconds ? Math.round(bytes * 8 / seconds) : null }),
+    speed: () => meter.speed(performance.now()) }
+}

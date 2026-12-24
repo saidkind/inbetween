@@ -125,6 +125,9 @@ func (s *screenings) switchMovie(rm *room, m movie) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	for connection := range rm.connections {
+		s.pool.withdraw("", connection)
+	}
 	rm.setMovie(m, p)
 	return nil
 }

@@ -12,7 +12,8 @@ import (
 )
 
 type screenings struct {
-	db *sql.DB
+	pool *qualityPool
+	db   *sql.DB
 	library
 	mu       sync.Mutex
 	rooms    map[string]*room
