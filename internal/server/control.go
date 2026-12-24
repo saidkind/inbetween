@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"inbetween/internal/auth"
 	"inbetween/internal/httpx"
 )
 
@@ -33,7 +34,8 @@ func (s *screenings) control(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if cmd.Connection != "" && !rm.connections[cmd.Connection] {
+	peer := rm.connections[cmd.Connection]
+	if cmd.Connection != "" && (peer == nil || peer.name != auth.CurrentUser(r).Username) {
 		rm.mu.Unlock()
 		httpx.Error(w, http.StatusConflict, "连接已更新，请重新操作。")
 		return
@@ -48,6 +50,41 @@ func (s *screenings) control(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusConflict, "房间字幕已切换，请重新校准。")
 		return
 	}
+	switch cmd.Action {
+	case "waitEnabled", "readyEnabled", "ready", "unready":
+		if peer == nil {
+			rm.mu.Unlock()
+			httpx.Error(w, 409, "请先加入房间。")
+			return
+		}
+		err := s.watchCommand(rm, cmd, peer.name)
+		rm.mu.Unlock()
+		if err != nil {
+			httpx.Failure(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case "play":
+		if rm.needsReady() || rm.watch.phase != "" {
+			rm.mu.Unlock()
+			httpx.Error(w, 409, "房间状态已更新，请重新确认开播。")
+			return
+		}
+	case "continue":
+		if peer == nil || cmd.Round != rm.watch.round || rm.watch.phase == "" {
+			rm.mu.Unlock()
+			httpx.Error(w, 409, "等待已结束，请查看当前状态。")
+			return
+		}
+		cmd.Action = "play"
+	case "restart":
+		if rm.needsReady() {
+			// Starting from zero still requires the other viewers' consent.
+			zero := 0.0
+			cmd.Action, cmd.Value = "seek", &zero
+		}
+	}
 	before := rm.playback
 	now := time.Now()
 	err := rm.apply(cmd, now)
@@ -57,6 +94,12 @@ func (s *screenings) control(w http.ResponseWriter, r *http.Request) {
 		} else {
 			if cmd.Action == "seek" {
 				w.Header().Set("X-Seek-Revision", strconv.FormatUint(rm.seekRevision, 10))
+			}
+			switch cmd.Action {
+			case "play", "restart", "ended":
+				rm.resetWatch(true)
+			case "pause", "seek":
+				rm.resetWatch(rm.watch.started)
 			}
 			s.scheduleSave(rm)
 			rm.notify()
@@ -69,6 +112,3 @@ func (s *screenings) control(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// A loopback URL cannot be opened on a second device. Offer the active LAN
-// addresses while preserving the port the viewer used.

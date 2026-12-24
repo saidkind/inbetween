@@ -52,18 +52,24 @@ test('a delayed room heartbeat cannot rewind playback or the next canplay alignm
   assert.equal(video.currentTime, 125.9)
 })
 
-test('queued heartbeats keep the clock advancing and fresher timing can move it forward', t => {
+test('queued heartbeats keep the clock advancing and a small lag is corrected by speed', t => {
   const { video, receive } = mountRoom(t)
   video.currentTime = 128.1
   receive(8100, 123)
   receive(8120, 126)
   assert.equal(video.currentTime, 128.1)
   receive(9000, 130)
-  assert.equal(video.currentTime, 130)
+  assert.equal(video.currentTime, 128.1)
+  assert.equal(video.playbackRate, 1.02)
+  video.currentTime = 130.9
+  receive(10000, 131)
+  assert.equal(video.playbackRate, 1)
 })
 
 test('a stalled player catches up, and room seeks and pauses remain authoritative', t => {
   const { video, receive } = mountRoom(t)
+  receive(4000, 123)
+  assert.equal(video.currentTime, 120)
   receive(5000, 123)
   assert.equal(video.currentTime, 125)
   receive(6000, 96, 2)
@@ -138,4 +144,85 @@ test('canplay and a stale heartbeat cannot undo a delayed seek, with either resp
   assert.equal(video.currentTime, 135)
   receive(900, 90, 5, false, { seekRevision: 4 })
   assert.equal(video.currentTime, 90)
+})
+
+test('automatic pause, delayed reconnect and source reload cannot rewind a viewer ahead of the room', t => {
+  const { video, events, room, receive } = mountRoom(t)
+  t.mock.method(globalThis, 'fetch', async () => new Response())
+  const timeline = { seekRevision: 1 }
+  receive(0, 120, 1, true, timeline)
+  video.currentTime = 124.5
+  room.updateElapsed()
+  receive(4500, 123.5, 2, false, timeline)
+  assert.equal(video.currentTime, 124.5)
+  assert.equal(video.paused, true)
+  video.currentTime = 0
+  room.metadata()
+  assert.equal(video.currentTime, 124.5)
+  receive(7500, 123.5, 3, true, timeline)
+  assert.equal(video.currentTime, 124.5)
+  assert.equal(video.playbackRate, 0.98)
+  events.onerror()
+  receive(8000, 124, 3, true, timeline)
+  assert.equal(video.currentTime, 124.5)
+  receive(9000, 88, 4, true, { seekRevision: 2 })
+  assert.equal(video.currentTime, 88)
+})
+
+test('status-only events do not align, seek, pause or resume the player', t => {
+  const { video, room, receive, events } = mountRoom(t)
+  video.currentTime = 120.5
+  receive(500, 120.5, 1, true, { watch: { round: 3 } })
+  video.currentTime = 125
+  for (const round of [3, 2]) {
+    events.dispatchEvent(new MessageEvent('watch', { data: JSON.stringify({ round, phase: 'buffer', people: [] }) }))
+  }
+  assert.equal(room.audience.value.round, 3)
+  assert.equal(video.currentTime, 125)
+  assert.equal(video.paused, false)
+  assert.equal(video.playbackRate, 1)
+})
+
+test('a buffering tab does not repeatedly seek after the moving room clock', t => {
+  const { video, receive } = mountRoom(t)
+  video.readyState = 2
+  for (let i = 1; i <= 4; i++) receive(3000*i, 120+3*i)
+  assert.equal(video.currentTime, 120)
+  assert.equal(video.playbackRate, 1)
+  video.readyState = 4
+  receive(13000, 133)
+  receive(14000, 134)
+  assert.equal(video.currentTime, 134)
+})
+
+test('during recovery the stalled viewer finishes the missed frames; the leading viewer waits without replay', t => {
+  const { video, receive } = mountRoom(t)
+  const buffer = { seekRevision: 1, watch: { round: 1, phase: 'buffer' } }
+  receive(0, 120, 1, true, { seekRevision: 1 })
+  video.currentTime = 121
+  receive(4000, 124, 2, false, buffer)
+  assert.equal(video.paused, true)
+  assert.equal(video.currentTime, 121)
+  receive(7100, 124, 3, true, { seekRevision: 1, hold: 3 })
+  assert.equal(video.paused, false)
+  assert.equal(video.currentTime, 121)
+  video.currentTime = 124
+  receive(10100, 124, 3, true, { seekRevision: 1 })
+  assert.equal(video.playbackRate, 1)
+  receive(11100, 124, 4, false, buffer)
+  receive(14100, 124, 5, true, { seekRevision: 1, hold: 3 })
+  assert.equal(video.currentTime, 124)
+  assert.equal(video.paused, true)
+  receive(17100, 124, 5, true, { seekRevision: 1 })
+  assert.equal(video.paused, false)
+  assert.equal(video.currentTime, 124)
+})
+
+test('reaching the last frame slightly before the room never restarts the video', t => {
+  const { video, receive } = mountRoom(t)
+  video.currentTime = video.duration
+  video.ended = video.paused = true
+  receive(5000, 599.7, 1)
+  assert.equal(video.paused, true)
+  assert.equal(video.currentTime, video.duration)
 })

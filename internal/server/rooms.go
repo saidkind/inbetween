@@ -30,7 +30,8 @@ type room struct {
 	playback
 	saveTimer   *time.Timer
 	viewers     map[chan struct{}]string
-	connections map[string]bool
+	connections map[string]*participant
+	watch       watchSession
 	chatSubs    map[chan chatEvent]struct{}
 }
 
@@ -54,9 +55,11 @@ func (rm *room) presence() roomPresence {
 }
 
 type snapshot struct {
-	Connection string `json:"connection,omitempty"`
-	SubtitleID string `json:"subtitleId"`
-	Movie      *movie `json:"movie"`
+	Hold       float64   `json:"hold,omitempty"`
+	Watch      watchView `json:"watch"`
+	Connection string    `json:"connection,omitempty"`
+	SubtitleID string    `json:"subtitleId"`
+	Movie      *movie    `json:"movie"`
 	subtitleInfo
 	roomPresence
 	Playing      bool    `json:"playing"`
@@ -81,7 +84,11 @@ func (s *screenings) find(id string) (*room, bool) {
 func (rm *room) state(now time.Time) snapshot {
 	position := rm.positionAt(now)
 	track := rm.selectedSubtitle()
-	return snapshot{Movie: rm.currentMovie(), SubtitleID: track.ID, subtitleInfo: subtitleInfo{SubtitleName: track.Name, SubtitleKind: track.Kind}, Playing: rm.playing, Position: position,
+	var hold float64
+	if rm.playing {
+		hold = max(0, rm.updated.Sub(now).Seconds())
+	}
+	return snapshot{Hold: hold, Movie: rm.currentMovie(), SubtitleID: track.ID, subtitleInfo: subtitleInfo{SubtitleName: track.Name, SubtitleKind: track.Kind}, Playing: rm.playing, Position: position,
 		Offset: rm.offset, Revision: rm.revision, SeekRevision: rm.seekRevision, Resume: rm.resume, roomPresence: rm.presence()}
 }
 
@@ -105,6 +112,7 @@ func (rm *room) notify() {
 }
 
 type command struct {
+	Round      uint64   `json:"round,omitempty"`
 	Connection string   `json:"connection,omitempty"`
 	SubtitleID string   `json:"subtitleId"`
 	MovieID    string   `json:"movieId"`

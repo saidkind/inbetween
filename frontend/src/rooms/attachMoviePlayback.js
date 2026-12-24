@@ -1,3 +1,4 @@
+import { transferMeter } from './watchStatus.js'
 import { movieTransport } from './movieTransport.js'
 import { attachStream } from './useStreamPlayback.js'
 import { bufferedRanges } from './playbackBuffer.js'
@@ -90,12 +91,20 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     onStreamStatus(status, reason)
   }
 
+  let meter
   function startStream() {
+    const transfers = meter = transferMeter()
+    async function fragment(...args) {
+      const start = performance.now()
+      const data = await route.fragment(...args)
+      transfers.add(data.size, start, performance.now())
+      return data
+    }
     // MediaSource appends can finish while paused without a video progress event.
-    stopStream = attachStream(video, base, streamStatus, route.fragment, ranges => {
+    stopStream = attachStream(video, base, streamStatus, fragment, ranges => {
       queued = ranges
       reportBuffer()
-    })
+    }, onReload)
   }
 
   function setStreaming(enabled) {
@@ -122,5 +131,5 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     video.removeAttribute('src')
     video.load()
   }
-  return { inspectDirect, setStreaming, dispose }
+  return { inspectDirect, setStreaming, dispose, speed: () => stopStream ? meter.speed(performance.now()) : null }
 }

@@ -27,7 +27,9 @@ type playback struct {
 
 func (p playback) positionAt(now time.Time) float64 {
 	if p.playing {
-		return p.position + now.Sub(p.updated).Seconds()
+		// During a synchronized recovery the leading viewers wait at the
+		// pause point while the stalled player finishes its missed seconds.
+		return p.position + max(0, now.Sub(p.updated).Seconds())
 	}
 	return p.position
 }

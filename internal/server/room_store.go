@@ -67,6 +67,13 @@ func initializeRoomCatalog(db *sql.DB, l library) error {
 			return err
 		}
 	}
+	if version < 5 {
+		if _, err := tx.Exec(`ALTER TABLE screening_rooms ADD COLUMN wait_enabled INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE screening_rooms ADD COLUMN ready_enabled INTEGER NOT NULL DEFAULT 0;
+			PRAGMA user_version=5;`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -110,7 +117,7 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT r.id,r.name,r.movie_id,r.created_at,
-		COALESCE(p.subtitle_id,r.subtitle_id),COALESCE(p.position,0),COALESCE(p.offsets,'{}')
+		COALESCE(p.subtitle_id,r.subtitle_id),COALESCE(p.position,0),COALESCE(p.offsets,'{}'),r.wait_enabled,r.ready_enabled
 		FROM screening_rooms r LEFT JOIN room_playback p ON p.room_id=r.id AND p.movie_id=r.movie_id`)
 	if err != nil {
 		return nil, err
@@ -122,7 +129,7 @@ func openScreenings(db *sql.DB, l library) (*screenings, error) {
 		var movieID, track, offsets string
 		var position float64
 		var ms int64
-		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms, &track, &position, &offsets); err != nil {
+		if err = rows.Scan(&rm.id, &rm.name, &movieID, &ms, &track, &position, &offsets, &rm.watch.waitEnabled, &rm.watch.readyEnabled); err != nil {
 			return nil, err
 		}
 		rm.createdAt = time.UnixMilli(ms).UTC()

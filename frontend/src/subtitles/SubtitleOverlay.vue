@@ -2,6 +2,7 @@
 import { apiFetch } from '../shared/session.js'
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { withScriptResolution } from './assResolution.js'
+import { syncAssAnimations, syncPgsFrames } from './subtitleClock.js'
 
 const props = defineProps({ video: HTMLVideoElement, src: String, kind: String, offset: Number, scale: Number })
 const emit = defineEmits(['error'])
@@ -41,8 +42,10 @@ onMounted(async () => {
         }
       }
       styled = new ASS(withScriptResolution(script), props.video, { container: container.value })
+      applyOffset()
       // A track added mid-film missed the playing event that starts ASS.js's frame loop.
-      if (!props.video.paused) props.video.dispatchEvent(new Event('playing'))
+      if (!props.video.paused && props.video.readyState >= 3) props.video.dispatchEvent(new Event('playing'))
+      syncAssAnimations(props.video, container.value, abort.signal)
     } else {
       const [{ PgsRenderer }, { default: workerUrl }] = await Promise.all([
         import('libpgs'), import('libpgs/dist/libpgs.worker.js?url'),
@@ -50,12 +53,12 @@ onMounted(async () => {
       if (abort.signal.aborted) return
       bitmap = new PgsRenderer({
         video: props.video, canvas: canvas.value, workerUrl,
+        timeOffset: -props.offset,
         subUrl: new URL(props.src, location.href).href,
       })
+      syncPgsFrames(props.video, bitmap, abort.signal)
       await bitmap.ready
     }
-    if (abort.signal.aborted) return
-    applyOffset()
   } catch {
     if (!abort.signal.aborted) emit('error')
   }

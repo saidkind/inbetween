@@ -175,5 +175,6 @@ func (s *screenings) selectMovie(w http.ResponseWriter, r *http.Request) {
 func (rm *room) setMovie(m movie, p playback) {
 	p.revision = rm.revision + 1
 	rm.movie, rm.playback = m, p
+	rm.resetWatch(false)
 	rm.notify()
 }

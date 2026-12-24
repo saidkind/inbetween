@@ -2,7 +2,7 @@
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, reactive, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
-import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard, TriangleAlert, RotateCw, RotateCcw, Keyboard, X } from 'lucide-vue-next'
+import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard, TriangleAlert, RotateCw, RotateCcw, Keyboard, Activity, X } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
@@ -23,6 +23,8 @@ import { bufferedAhead } from './playbackBuffer.js'
 import { usePlayerControls } from './usePlayerControls.js'
 import { useRoomInvite } from './useRoomInvite.js'
 import VoiceChat from '../voice/VoiceChat.vue'
+import WatchStatus from './WatchStatus.vue'
+import WatchPrompt from './WatchPrompt.vue'
 import RoomViewers from './RoomViewers.vue'
 
 const props = defineProps({ room: {type:Object,required:true}, movies: {type:Array,required:true}, loadingMovies: Boolean, libraryError: String, username: {type:String,required:true}, canManage: Boolean })
@@ -81,10 +83,10 @@ async function finishUpload() {
   if (selected) uploading.value = false
 }
 
-const { player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+const { audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
   streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
   error, mediaError, mediaRoute, directOrigin, inspectDirect, command, align, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
-  initialSubtitleId: props.room.subtitleId,
+  initialSubtitleId: props.room.subtitleId, username: props.username,
   onDeleted: () => emit('deleted'),
   onMovieChange(nextMovie) {
     subtitleFailed.value = false
@@ -116,7 +118,16 @@ const screen = ref(null)
 const playerMode = ref('inline')
 const floating = computed(() => playerMode.value === 'floating')
 const fullscreen = computed(() => ['native', 'expanded'].includes(playerMode.value))
-const canResume = computed(() => connected.value && resumeAt.value > 0 && resumeAt.value < duration.value - 0.05 && !mediaError.value)
+const watchOpen = ref(false)
+const waiting = computed(() => connected.value && !playing.value && !!audience.value?.phase)
+const stalled = computed(() => audience.value?.people.find(p => p.stallSeconds >= 3))
+const playLabel = computed(() => {
+  if (blocked.value) return '加入同步播放'
+  if (audience.value?.phase === 'ready') return audience.value.people.find(p => p.username === props.username)?.ready ? '取消准备' : '我准备好了'
+  if (waiting.value) return '继续播放'
+  return playing.value ? '暂停' : '播放'
+})
+const canResume = computed(() => !waiting.value && connected.value && resumeAt.value > 0 && resumeAt.value < duration.value - 0.05 && !mediaError.value)
 const { supported: supportsPip, body: pipBody, opening: openingPip, open: openPip, close: closePip } = useDocumentPip(screen)
 const { volume, muted, showDanmaku, infoOpen, notice, setVolume, toggleMute, wheel, pictureDown, pictureClick, doubleClick, shortcut } =
   usePlayerControls({ player, playing, connected, duration, mediaError, toggle, seek, command,
@@ -133,7 +144,7 @@ let idleTimer = null
 function controlsActivity() {
   controlsIdle.value = false
   clearTimeout(idleTimer)
-  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value) {
+  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value && !watchOpen.value) {
     idleTimer = setTimeout(() => {
       controlsIdle.value = !controls.value?.querySelector(':focus-visible, .seek-preview')
     }, 3000)
@@ -144,13 +155,17 @@ function syncFullscreen() {
   else if (playerMode.value === 'native') playerMode.value = 'inline'
   controlsActivity()
 }
-watch([fullscreen, playing, blocked, chatOpen, infoOpen, mediaError], controlsActivity)
+watch([fullscreen, playing, blocked, chatOpen, infoOpen, watchOpen, mediaError], controlsActivity)
 
+watch(watchOpen, open => {
+  if (open) chatOpen.value = infoOpen.value = false
+})
+watch(infoOpen, open => { if (open) watchOpen.value = false })
 const danmaku = ref(null)
 const chat = reactive(useRoomChat(base, props.username, message => danmaku.value?.enqueue(message)))
 
 async function openChat() {
-  infoOpen.value = false
+  infoOpen.value = watchOpen.value = false
   chatOpen.value = true
   await nextTick()
   chatPanel.value?.focusClose()
@@ -160,7 +175,7 @@ function closeChat() {
   chatButton.value?.focus({ preventScroll: true })
 }
 watch(fullscreen, value => {
-  if (!value) chatOpen.value = false
+  if (!value) chatOpen.value = watchOpen.value = false
 })
 watch(screen, el => { if (!el) playerMode.value = 'inline' })
 
@@ -216,7 +231,8 @@ function keydown(e) {
   if (e.defaultPrevented || e.isComposing || picker.value || document.querySelector('dialog[open], .account-menu[open]')) return
   controlsActivity()
   if (e.key === 'Escape') {
-    if (infoOpen.value) infoOpen.value = false
+    if (watchOpen.value) watchOpen.value = false
+    else if (infoOpen.value) infoOpen.value = false
     else if (fullscreen.value && chatOpen.value) closeChat()
     else if (fullscreen.value) fullScreen()
     else if (floating.value) playerMode.value = 'inline'
@@ -291,19 +307,22 @@ onBeforeUnmount(() => {
           title="拖动调整大小，方向键微调" @pointerdown="startGesture($event, corner)" @keydown="resizeWithKey($event, corner)"></span>
       </template>
       <div class="screen-image" @wheel="wheel">
-        <video :key="movie.id" ref="player" :volume.prop="volume / 100" :muted.prop="muted" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
-          @loadedmetadata="metadata" @canplay="align()" @timeupdate="elapsed = $event.target.currentTime"
+        <video :key="movie.id" ref="player" :volume.prop="volume / 100" :muted.prop="muted" :preservesPitch.prop="true" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
+          @loadedmetadata="metadata" @canplay="align()" @timeupdate="updateElapsed" @waiting="report" @playing="report" @seeked="report"
           @ended="command('ended', duration)">
           <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" :key="trackURL" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleFailed = true"/>
         </video>
         <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" :key="trackURL" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100" @error="subtitleFailed = true"/>
         <p v-if="mediaError" class="screen-message">{{ mediaError }}</p>
         <button v-else type="button" class="screen-toggle" :disabled="!connected || !duration" @mousedown="pictureDown" @click="pictureClick" @dblclick="doubleClick"
-          :aria-label="blocked ? '加入同步播放' : playing ? '暂停影片' : '播放影片'">
-          <span v-if="!canResume && (blocked || !playing)" class="big-play" aria-hidden="true">
+          :aria-label="waiting ? playLabel : blocked ? '加入同步播放' : playing ? '暂停影片' : '播放影片'">
+          <span v-if="!waiting && !canResume && (blocked || !playing)" class="big-play" aria-hidden="true">
             <Play :size="24" fill="currentColor"/><span v-if="blocked">加入同步播放</span>
           </span>
         </button>
+        <WatchPrompt v-if="waiting" :audience="audience" :username="username" :resume-at="resumeAt" @command="command"/>
+        <output v-if="catchingUp && !notice" class="player-notice">正在等对方跟上进度…</output>
+        <output v-else-if="playing && stalled && !notice && !streamWarning" class="player-notice">{{ stalled.username === username ? '本机' : stalled.username }} 正在缓冲…</output>
         <div v-if="canResume" class="resume-film" role="group" aria-label="房间续播">
           <strong>{{ filmTitle(movie.videoName) }}</strong>
           <p>上次观看至 <time>{{ clock(resumeAt) }}</time>
@@ -344,7 +363,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div ref="controls" class="controls" @focusin="controlsActivity" @focusout="controlsActivity">
-        <button :disabled="!connected || !duration || !!mediaError" @click="toggle" :aria-label="blocked ? '加入同步播放' : playing ? '暂停' : '播放'"><component :is="playing && !blocked ? Pause : Play" :size="19"/></button>
+        <button :disabled="!connected || !duration || !!mediaError" @click="toggle" :aria-label="playLabel"><component :is="playing && !blocked ? Pause : Play" :size="19"/></button>
         <PlaybackTimeline :key="movieBase" :movie-base="movieBase" v-model="draftTime" :duration="duration" :elapsed="elapsed" :buffer="buffer"
           :disabled="!connected || !duration" @seek="seek"/>
         <button type="button" class="media-route" :data-route="mediaRoute" :aria-expanded="infoOpen" aria-label="播放信息与快捷键"
@@ -356,6 +375,9 @@ onBeforeUnmount(() => {
           <input class="console-slider" type="range" aria-label="影片音量" min="0" max="100" step="1"
             :aria-valuetext="(muted ? 0 : volume) + '%'" :value="muted ? 0 : volume" @input="setVolume(Number($event.target.value))">
         </div>
+        <button v-if="fullscreen" type="button" :aria-expanded="watchOpen" aria-label="观影状态" title="观影状态" @click="watchOpen = !watchOpen">
+          <Activity :size="19"/>
+        </button>
         <button v-if="fullscreen" ref="chatButton" :aria-expanded="chatOpen" aria-controls="room-chat" @click="chatOpen ? closeChat() : openChat()"
           :aria-label="chatOpen ? '收起聊天' : chat.unread.length ? '聊天，' + chat.unread.length + ' 条未读' : '聊天'">
           <MessageSquare :size="18"/><span v-if="chat.unread.length" class="chat-badge" aria-hidden="true">{{ chat.unread.length }}</span>
@@ -373,6 +395,10 @@ onBeforeUnmount(() => {
     </section>
     <section v-if="!movie" class="screen empty-screen"><MonitorPlay :size="38" aria-hidden="true"/><h2>房间尚未选择电影</h2><button class="secondary" aria-haspopup="dialog" @click="openPicker">选择影片</button></section>
     <aside class="room-sidebar">
+    <Teleport :to="screen || 'body'" :disabled="!fullscreen">
+      <WatchStatus v-if="movie && (!fullscreen || watchOpen)" :audience="audience" :username="username"
+        :connected="connected" :overlay="fullscreen" @command="command" @close="watchOpen = false"/>
+    </Teleport>
     <VoiceChat :base="base" :player="player"/>
     <Teleport :to="screen || 'body'" :disabled="!fullscreen">
       <RoomChat id="room-chat" ref="chatPanel" :chat="chat" :base="base" :username="username" :can-manage="canManage"

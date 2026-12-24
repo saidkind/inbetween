@@ -1,9 +1,11 @@
 import { ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
+import { createPlaybackSync } from './playbackSync.js'
+import { readWatchStatus } from './watchStatus.js'
 import { apiFetch, checkSession } from '../shared/session.js'
 import { attachMoviePlayback } from './attachMoviePlayback.js'
 import { readStreamPreference, saveStreamPreference } from './useStreamPlayback.js'
 
-export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted, initialSubtitleId }) {
+export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted, initialSubtitleId, username }) {
   const player = ref(null)
   const duration = ref(0)
   const elapsed = ref(0)
@@ -29,6 +31,45 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   let disposed = false
   let generation = 0
   let pendingSeek = null
+  const sync = createPlaybackSync()
+  const audience = shallowRef(null)
+  const catchingUp = ref(false)
+  let reportTimer, alignTimer, holdWake, reportRequest
+  let floor = 0
+
+  // Status reports have their own request and event path. They never enter
+  // the control queue or modify the local playback clock.
+  async function report() {
+    const v = player.value
+    if (!v || !snapshot?.watch || !connected.value || !movie.value || disposed || reportRequest || pendingSeek) return
+    const request = reportRequest = new AbortController()
+    const timeout = setTimeout(() => request.abort(), 4000)
+    try {
+      const reading = readWatchStatus(v, {
+        playing: playing.value, error: mediaError.value, blocked: blocked.value,
+        route: mediaRoute.value, stream: streamStatus.value, speed: activePlayback?.speed() ?? null, holding: sync.holding || catchingUp.value,
+      })
+      await apiFetch(base + '/watch', {
+        method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...reading, movieId: movie.value.id, connection: snapshot.connection, round: snapshot.watch.round }),
+      })
+    } catch { /* Stale measurements expire on the server. Retry at the next sample. */ }
+    finally {
+      clearTimeout(timeout)
+      if (reportRequest === request) reportRequest = null
+    }
+  }
+
+  function updateElapsed() {
+    const v = player.value
+    if (!v || !v.readyState) return
+    elapsed.value = v.currentTime
+    floor = Math.max(floor, v.currentTime)
+  }
+  function resetSpeed() {
+    sync.reset()
+    if (player.value && player.value.playbackRate !== 1) player.value.playbackRate = 1
+  }
 
   function command(action, value) {
     if (!connected.value) return
@@ -36,6 +77,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     if (!movieId) return
     const issued = generation
     const payload = { action, movieId, connection: snapshot.connection }
+    if (snapshot.watch) payload.round = snapshot.watch.round
     if (action === 'subtitle') payload.subtitleId = value
     else {
       payload.value = value
@@ -77,39 +119,70 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     })
   }
   function positionAt(now) {
-    return snapshot.position + (snapshot.playing ? (now - receivedAt) / 1000 : 0)
+    const delta = Math.max(0, (now - receivedAt) / 1000 - (snapshot.hold || 0))
+    return snapshot.position + (snapshot.playing ? delta : 0)
   }
   function targetPosition() {
     return Math.min(duration.value, Math.max(0, positionAt(performance.now())))
   }
-  function align(force = false) {
+  function align(force = false, intentional = false) {
     const v = player.value
     if (!v || v.readyState < 1 || !snapshot || !connected.value || !duration.value) return
     // canplay and heartbeats may still describe the old position. Wait for
     // both the latest seek response and its room snapshot before correcting.
+    clearTimeout(holdWake)
     if (pendingSeek) {
       if (pendingSeek.revision == null || snapshot.seekRevision < pendingSeek.revision) return
+      // A second viewer may already have chosen another position.
+      intentional = force = snapshot.seekRevision > pendingSeek.revision
       pendingSeek = null
-      force = false
     }
     const target = targetPosition()
     const drift = target - v.currentTime
-    // A viewer on the network buffers in chunks, so its clock lags by a fraction
-    // of a second all the time. Chasing that drift seeks every second, which
-    // stalls the picture and replays the same moment; only a real desync is
-    // worth correcting, and nothing is gained by seeking while it buffers.
-    const patience = !snapshot.playing ? 0.03 : v.readyState < 3 ? 3 : 1.2
-    if (force || Math.abs(drift) > patience) {
-      v.currentTime = target
-      elapsed.value = target
+    if (intentional && force) floor = target
+    const forward = Math.max(target, floor)
+    const hold = (snapshot.hold || 0) - (performance.now() - receivedAt) / 1000
+    catchingUp.value = false
+    if (!force && snapshot.watch?.phase === 'buffer') {
+      // Pause on the last frame actually seen. Do not skip the missed
+      // seconds while the other viewers are waiting for this buffer.
+      resetSpeed()
+    } else if (!force && snapshot.playing && hold > 0) {
+      resetSpeed()
+      if (v.paused && Math.max(0, drift) < hold - 0.02) {
+        catchingUp.value = true
+        holdWake = setTimeout(() => align(), (hold - Math.max(0, drift)) * 1000)
+        return
+      }
+    } else if (force || !snapshot.playing || blocked.value) {
+      resetSpeed()
+      const destination = intentional && force ? target : forward
+      if ((intentional && force && Math.abs(drift) > 0.01) || destination - v.currentTime > 0.03) {
+        v.currentTime = destination
+        elapsed.value = destination
+      }
+    } else if (v.seeking || v.readyState < 3 || v.ended) {
+      resetSpeed()
+    } else {
+      const plan = sync.correction(drift, performance.now())
+      if (v.playbackRate !== plan.rate) v.playbackRate = plan.rate
+      if (plan.hold) {
+        v.pause()
+        return
+      }
+      if (plan.catchUp) {
+        v.currentTime = target
+        elapsed.value = target
+      }
     }
     if (!snapshot.playing) {
       v.pause()
       blocked.value = false
+    } else if (v.ended) {
+      // Calling play() at the end implicitly restarts the entire movie.
+      if (target >= duration.value) command('ended', duration.value)
     } else if (v.paused && !blocked.value && target < duration.value) {
       localPlay()
-    } else if (target >= duration.value && v.ended) {
-      command('ended', duration.value)
     }
   }
   function metadata() {
@@ -119,13 +192,20 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   }
   function toggle() {
     if (!connected.value || !duration.value || mediaError.value) return
+    if (audience.value?.phase === 'ready') {
+      const me = audience.value.people.find(p => p.username === username)
+      return command(me?.ready ? 'unready' : 'ready')
+    }
+    if (audience.value?.phase) return command('continue')
     if (blocked.value && playing.value) {
-      player.value.currentTime = targetPosition()
+      const target = targetPosition()
+      if (target > player.value.currentTime) player.value.currentTime = target
       localPlay()
     } else if (playing.value) {
       command('pause')
     } else {
       if (player.value.currentTime >= duration.value - 0.05) {
+        floor = 0
         player.value.currentTime = 0
         command('seek', 0)
       }
@@ -136,6 +216,8 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   function seek(t) {
     draftTime.value = null
     if (connected.value) {
+      resetSpeed()
+      floor = t
       player.value.currentTime = t
       elapsed.value = t
       return command('seek', t)
@@ -154,7 +236,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     if (!video || !filmBase) return
     activePlayback = attachMoviePlayback(video, filmBase, {
       onRoute(route, origin) { mediaRoute.value = route; directOrigin.value = origin || '' },
-      onReload() { mediaError.value = '' },
+      onReload() { updateElapsed(); mediaError.value = '' },
       onMediaError() { mediaError.value = '无法读取影片，请确认此浏览器支持影片的编码。' },
       onStreamStatus(status, reason) {
         streamWarning.value = status === 'fallback'
@@ -177,6 +259,14 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   }, { flush: 'post' })
   onMounted(() => {
     source = new EventSource(base + '/events')
+    reportTimer = setInterval(report, 1000)
+    alignTimer = setInterval(() => {
+      if (connected.value && playing.value && !blocked.value) align()
+    }, 500)
+    source.addEventListener('watch', e => {
+      const next = JSON.parse(e.data)
+      if (connected.value && next.round === snapshot?.watch?.round) audience.value = next
+    })
     source.addEventListener('deleted', () => {
       source.close()
       player.value?.pause()
@@ -187,6 +277,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       const now = performance.now()
       const wasConnected = connected.value
       const changedFilm = movie.value?.id !== next.movie?.id
+      if (wasConnected && !changedFilm && next.revision < snapshot.revision) return
       const expected = snapshot ? positionAt(now) : next.position
       // Subtitle changes and delayed heartbeats must not rewind the room clock.
       // Older servers only provide a general revision.
@@ -194,8 +285,13 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       if (wasConnected && !changedFilm && snapshot.playing && next.playing && sameTimeline) {
         next.position = Math.max(expected, next.position)
       }
-      const jumped = Math.abs(next.position - expected) > 0.25
+      const intentional = snapshot && !changedFilm && !sameTimeline &&
+        (next.seekRevision == null || next.seekRevision > snapshot.seekRevision)
+      if (intentional && !pendingSeek) floor = next.position
+      const newRound = !wasConnected || snapshot?.watch?.round !== next.watch?.round
       if (changedFilm) {
+        floor = 0
+        resetSpeed()
         generation++
         pendingSeek = null
         player.value?.pause()
@@ -214,7 +310,13 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       viewerNames.value = next.viewerNames
       offset.value = next.offset
       resumeAt.value = next.resume && !next.playing ? next.position : 0
-      align(!wasConnected || jumped)
+      audience.value = next.watch ?? null
+      align(!wasConnected || intentional, intentional)
+      if (newRound) {
+        reportRequest?.abort()
+        reportRequest = null
+        if (!changedFilm) report()
+      }
     }
     source.onerror = () => {
       if (source.readyState === EventSource.CLOSED) {
@@ -223,15 +325,24 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       generation++
       pendingSeek = null
       connected.value = false
+      audience.value = null
+      catchingUp.value = false
+      reportRequest?.abort()
+      clearTimeout(holdWake)
+      resetSpeed()
       player.value?.pause()
       draftTime.value = null
     }
   })
   onBeforeUnmount(() => {
     disposed = true
+    clearInterval(reportTimer)
+    clearInterval(alignTimer)
+    clearTimeout(holdWake)
+    reportRequest?.abort()
     source?.close()
   })
-  return { player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+  return { audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
     streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
     error, mediaError, mediaRoute, directOrigin, inspectDirect: () => activePlayback?.inspectDirect(), command, align, metadata, toggle, seek }
 }

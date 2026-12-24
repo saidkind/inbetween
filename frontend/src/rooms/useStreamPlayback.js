@@ -38,7 +38,7 @@ function updateBuffer(buffer, operation, signal) {
 }
 
 // Native playback and MediaSource use the same indexed MP4.
-export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange) {
+export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange, onReload) {
   const url = movieBase + '/stream'
   const controller = new AbortController()
   const { signal } = controller
@@ -259,6 +259,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
     }, { once: true, signal })
     timer = setTimeout(() => fallback('浏览器启动分片播放超时。'), 10000)
     video.addEventListener('error', () => fallback('浏览器无法解码这部影片的分片。'), { signal })
+    onReload?.()
     video.src = objectUrl
   }
 

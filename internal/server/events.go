@@ -26,10 +26,13 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 	// Scope queued controls to this SSE connection, including across restarts.
 	connection := strconv.FormatInt(time.Now().UnixNano(), 36)
 	if rm.connections == nil {
-		rm.connections = make(map[string]bool)
+		rm.connections = make(map[string]*participant)
 	}
-	rm.connections[connection] = true
-	rm.viewers[ch] = auth.CurrentUser(r).Username
+	name := auth.CurrentUser(r).Username
+	peer := &participant{name: name}
+	rm.connections[connection] = peer
+	rm.viewers[ch] = name
+	s.advanceWatch(rm, time.Now())
 	s.scheduleSave(rm)
 	rm.notify()
 	rm.mu.Unlock()
@@ -38,6 +41,7 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 		defer rm.mu.Unlock()
 		delete(rm.viewers, ch)
 		delete(rm.connections, connection)
+		s.viewerLeft(rm, peer, time.Now())
 		if len(rm.viewers) == 0 && !rm.deleted {
 			now := time.Now()
 			rm.position = rm.positionAt(now)
@@ -50,24 +54,46 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 		}
 		rm.notify()
 	}()
-	tick := time.NewTicker(3 * time.Second)
+	tick := time.NewTicker(time.Second)
+	var lastSnapshot time.Time
 	defer tick.Stop()
 	for {
+		var heartbeat bool
 		select {
 		case <-r.Context().Done():
 			return
 		case <-ch:
 		case <-tick.C:
+			heartbeat = true
 		}
 		rm.mu.Lock()
 		deleted := rm.deleted
-		state := rm.state(time.Now())
-		state.Connection = connection
+		now := time.Now()
+		s.advanceWatch(rm, now)
+		view := rm.watchView(now)
+		statusOnly := heartbeat && now.Sub(lastSnapshot) < 3*time.Second
+		var state snapshot
+		if !statusOnly {
+			state = rm.state(now)
+			state.Connection, state.Watch = connection, view
+			lastSnapshot = now
+		}
 		rm.mu.Unlock()
 		if deleted {
 			fmt.Fprint(w, "event: deleted\ndata: {}\n\n")
 			http.NewResponseController(w).Flush()
 			return
+		}
+		if statusOnly {
+			// Telemetry updates must not cause a player alignment.
+			data, _ := json.Marshal(view)
+			if _, err := fmt.Fprintf(w, "event: watch\ndata: %s\n\n", data); err != nil {
+				return
+			}
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				return
+			}
+			continue
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/movies/") && (state.Movie == nil || state.Movie.ID != r.PathValue("id")) {
 			return

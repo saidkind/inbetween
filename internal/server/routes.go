@@ -53,6 +53,7 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 	mux.HandleFunc("DELETE /api/rooms/{id}/messages/{message}", auth.RequireAdmin(rooms.deleteMessage))
 	mux.HandleFunc("GET /api/rooms/{id}/voice", rooms.voice)
 	mux.HandleFunc("POST /api/rooms/{id}/control", rooms.control)
+	mux.HandleFunc("POST /api/rooms/{id}/watch", rooms.reportWatch)
 	mux.HandleFunc("GET /api/movies/{id}/events", rooms.events)
 	mux.HandleFunc("GET /api/movies/{id}/voice", rooms.voice)
 	mux.HandleFunc("POST /api/movies/{id}/control", rooms.control)

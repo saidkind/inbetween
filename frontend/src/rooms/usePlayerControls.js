@@ -58,7 +58,7 @@ export function usePlayerControls({ player, playing, connected, duration, mediaE
   }
   function wheel(event) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !event.deltaY ||
-        Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.target.closest('.stream-warning, .playback-info')) return
+        Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.target.closest('.stream-warning, .playback-info, .watch-prompt')) return
     event.preventDefault()
     controlsActivity()
     // Accumulate fine trackpad movement, but limit one wheel notch to 5%.
