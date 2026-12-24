@@ -49,14 +49,25 @@ func TestDirectMovieRequiresGrantForMovieOriginAndLiveSession(t *testing.T) {
 	if err := json.Unmarshal(issued.Body.Bytes(), &grant); err != nil || grant.Origin != direct.Origin || grant.Ticket == "" {
 		t.Fatal("missing grant")
 	}
-	query := "?ticket=" + grant.Ticket
+	traffic := direct.traffic.Load()
+	view := strings.Repeat("d", 32)
+	traffic.join("connected", view, user.Username, "room", "Room", id)
+	query := "?ticket=" + grant.Ticket + "&view=" + view
 	directRange := media("GET", base+"/video"+query, nil, nil, headers)
-	roomRange := room("GET", base+"/video", nil, cookie, headers)
+	roomRange := room("GET", base+"/video?view="+view, nil, cookie, headers)
 	for _, w := range []*httptest.ResponseRecorder{directRange, roomRange} {
 		checkResponse(t, w, 206)
 		if w.Body.String() != "ovi" || w.Header().Get("Content-Range") != "bytes 1-3/5" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 			t.Fatal("incorrect ranged media response")
 		}
+	}
+	if traffic.total.total.read().sum() != 6 || traffic.live["connected"].history.total.read().sum() != 6 {
+		t.Fatal("a successful Range should count once for each route")
+	}
+	checkResponse(t, room("GET", base+"/video?view="+strings.Repeat("b", 32), nil, cookie, headers), 206)
+	checkResponse(t, room("HEAD", base+"/video?view="+view, nil, cookie, headers), 206)
+	if traffic.total.total.read().sum() != 9 || traffic.live["connected"].history.total.read().sum() != 6 {
+		t.Fatal("an unknown viewer only contributes to totals and HEAD has no video bytes")
 	}
 	if directRange.Header().Get("Access-Control-Allow-Origin") != headers["Origin"] || directRange.Header().Get("Access-Control-Expose-Headers") != "Content-Range" {
 		t.Fatal("direct range headers not exposed")

@@ -1,12 +1,13 @@
+import { createPartTrace } from './diagnosis.js'
 import { transferMeter } from './watchStatus.js'
 import { movieTransport } from './movieTransport.js'
 import { attachStream } from './useStreamPlayback.js'
 import { bufferedRanges } from './playbackBuffer.js'
 
-export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaError, onStreamStatus, onBufferChange }) {
+export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaError, onStreamStatus, onBufferChange, view }) {
   const controller = new AbortController()
   const { signal } = controller
-  const route = movieTransport(base, signal, onRoute)
+  const route = movieTransport(base, signal, onRoute, view)
   let stopStream, stallTimer, nativeDirectURL
   let routeReady = false, streamRequested = false
   let queued = []
@@ -91,8 +92,9 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     onStreamStatus(status, reason)
   }
 
-  let meter
+  let meter, trace
   function startStream() {
+    trace = createPartTrace()
     const transfers = meter = transferMeter()
     async function fragment(...args) {
       const start = performance.now()
@@ -104,7 +106,7 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     stopStream = attachStream(video, base, streamStatus, fragment, ranges => {
       queued = ranges
       reportBuffer()
-    }, onReload)
+    }, onReload, trace)
   }
 
   function setStreaming(enabled) {
@@ -131,5 +133,5 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     video.removeAttribute('src')
     video.load()
   }
-  return { inspectDirect, setStreaming, dispose, suspend: value => stopStream?.suspend?.(value), speed: () => stopStream ? meter.speed(performance.now()) : null }
+  return { inspectDirect, setStreaming, dispose, observe: at => stopStream ? trace?.snapshot(at) : null, suspend: value => stopStream?.suspend?.(value), speed: () => stopStream ? meter.speed(performance.now()) : null }
 }

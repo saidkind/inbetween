@@ -1,12 +1,17 @@
 <script setup>
-import { computed, ref } from 'vue'
+import IncidentList from './IncidentList.vue'
+import TrafficPanel from '../settings/TrafficPanel.vue'
+import { computed, ref, watch } from 'vue'
 import { Activity, ChevronDown, X } from 'lucide-vue-next'
 import { clock } from './playbackClock.js'
 import { progressGap, speedLabel } from './watchStatus.js'
 
-const props = defineProps({ audience: Object, username: String, overlay: Boolean, connected: Boolean })
-const emit = defineEmits(['command', 'close'])
+const props = defineProps({ audience: Object, username: String, overlay: Boolean, connected: Boolean,
+  observer: Object, roomId: String, canManage: Boolean, focus: String })
+const emit = defineEmits(['command', 'close', 'export'])
 const expanded = ref(false)
+watch(() => props.focus, id => { if (id) expanded.value = true }, { immediate: true })
+const local = computed(() => props.observer.state)
 const states = { playing: '播放中', paused: '已暂停', buffering: '缓冲中', loading: '加载中', blocked: '待加入播放', ended: '播放结束', error: '无法播放', aligning: '同步中' }
 const routes = { checking: '检测线路中', direct: 'IPv6 直连', server: '服务器', fallback: '服务器 · 已回退' }
 const modes = { active: '已生效', off: '已关闭', preparing: '准备中', fallback: '未生效' }
@@ -36,6 +41,15 @@ const summary = computed(() => {
     </button>
     <div v-if="expanded || overlay" class="watch-details">
       <p v-if="!connected" role="status">与房间的连接已断开，正在重连…</p>
+      <section class="personal">
+        <div class="reading-heading"><strong>最近卡顿 · 本机</strong>
+          <button type="button" @click="observer.mark">刚才有卡顿</button>
+          <button type="button" @click="emit('export')">导出诊断</button>
+        </div>
+        <div class="reading-line"><span>连续可播 <b>{{ clock(local.ahead) }}</b></span><span>另有预载 {{ clock(local.queued) }}</span></div>
+        <div class="reading-line"><span>接收 {{ speedLabel(local.download) }}</span><span>发送 {{ speedLabel(local.upload) }}</span></div>
+        <IncidentList :events="local.history" :focus="focus"/>
+      </section>
       <article v-for="person in people" :key="person.username" class="watch-person">
         <div class="reading-heading">
           <strong>{{ person.username === username ? '自己' : person.username }}</strong>
@@ -56,11 +70,17 @@ const summary = computed(() => {
         <span class="stream-track" aria-hidden="true"></span>
       </button>
       <p>两项设置对整个房间生效。</p>
+      <TrafficPanel v-if="canManage" :room="roomId"/>
     </div>
   </section>
 </template>
 
 <style scoped>
+.personal { padding: 8px 0; }
+.personal button { border: none; background: none; color: var(--accent); padding: 3px 0; font-size: 12px; }
+.personal button:first-of-type { margin-left: auto; }
+.personal button:hover { text-decoration: underline; }
+.personal .incidents { max-height: 320px; overflow-y: auto; margin-top: 8px; }
 .watch-status { min-width: 0; padding: 0 18px; }
 .watch-status.overlay {
   position: absolute; z-index: 5; top: 20px; right: 20px; width: min(360px, 92%);

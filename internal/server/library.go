@@ -49,6 +49,7 @@ type uploadLimits interface {
 }
 
 type library struct {
+	traffic  *trafficMonitor
 	dir      string
 	settings uploadLimits
 }

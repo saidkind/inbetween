@@ -222,6 +222,9 @@ func (l library) media(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusConflict, "影片正在处理中，完成后即可播放。")
 			return
 		}
+		if l.traffic != nil {
+			w = l.traffic.wrap(w, r, false, "")
+		}
 		file, mime = "video.mp4", "video/mp4"
 		if _, err := os.Stat(filepath.Join(dir, file)); errors.Is(err, os.ErrNotExist) {
 			file, mime = "video.webm", "video/webm"

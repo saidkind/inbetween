@@ -1,3 +1,4 @@
+import { createPartTrace } from './diagnosis.js'
 import { apiFetch } from '../shared/session.js'
 import { bufferedRanges, bufferedAhead } from './playbackBuffer.js'
 import { transferMeter } from './watchStatus.js'
@@ -13,7 +14,7 @@ async function json(url, signal, method, data) {
   })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw Object.assign(new Error(body?.error || '无法读取画质设置。'), { status: response.status })
+    throw Object.assign(new Error(body?.error || '无法读取画质设置。'), { status: response.status, videoFailure: response.headers.get('X-Video-Failure') })
   }
   if (response.status !== 204) return response.json()
 }
@@ -38,7 +39,7 @@ export function checkNext(previous, part) {
       Math.abs(previous.end - part.start) > 0.0001))) throw new Error('视频时间轴不连续，已停止追加。')
 }
 
-async function readPart(path, part, run, size, signal) {
+async function readPart(path, part, run, size, signal, timing) {
   const range = run ? null : 'bytes=' + part.offset + '-' + (part.offset + part.size - 1)
   const controller = new AbortController()
   const reset = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 20000) }
@@ -48,7 +49,7 @@ async function readPart(path, part, run, size, signal) {
     const url = path + (range ? '/source' : part.seq ? '/segments/' + part.seq : '/init')
     const r = await apiFetch(url, { signal: AbortSignal.any([signal, controller.signal]), headers: range ? { Range: range } : {} })
     if (r.status >= 400 && r.status < 500) throw Object.assign(new Error('播放会话已失效，请重试。'), { status: r.status })
-    if (r.status >= 500) throw new Error('服务器暂时无法提供视频分片，请稍后重试。')
+    if (r.status >= 500) throw Object.assign(new Error('服务器暂时无法提供视频分片，请稍后重试。'), { videoFailure: r.headers.get('X-Video-Failure') })
     if (range ? r.status !== 206 || r.headers.get('Content-Range') !== range.replace('=', ' ') + '/' + size :
       r.status !== 200 || r.headers.get('X-Playback-Run') !== run || r.headers.get('X-Playback-Seq') !== String(part.seq)) {
       throw new Error('分片来源或范围已改变。')
@@ -60,6 +61,7 @@ async function readPart(path, part, run, size, signal) {
       const { done, value } = await reader.read()
       if (done) break
       reset()
+      if (!received) timing?.first(r.headers)
       received += value.byteLength
       if (received > part.size) throw new Error('分片超过预期长度。')
       chunks.push(value)
@@ -93,6 +95,7 @@ function until(target, event, signal, ms = 12000) {
 export function qualitySession(video, base, info, request, hooks) {
   const controller = new AbortController()
   const signal = controller.signal
+  const trace = createPartTrace()
   const controlled = request.profile !== 'original'
   let meter = transferMeter()
   let appliedRevision = request.revision
@@ -139,9 +142,16 @@ export function qualitySession(video, base, info, request, hooks) {
   function piece(part) {
     return retryDownload(async () => {
       const start = performance.now(), sample = meter
-      const blob = await readPart(path, part, run, index?.size, signal)
-      sample.add(blob.size, start, performance.now())
-      return blob
+      const timing = trace.begin(part)
+      try {
+        const blob = await readPart(path, part, run, index?.size, signal, timing)
+        timing?.finish()
+        sample.add(blob.size, start, performance.now())
+        return blob
+      } catch (err) {
+        if (!signal.aborted) timing?.fail(err)
+        throw err
+      }
     })
   }
   async function refresh() {
@@ -156,6 +166,7 @@ export function qualitySession(video, base, info, request, hooks) {
     acceleration = m.acceleration
     firstMs = m.firstMs
     encoderSpeed = m.speed
+    trace.manifest(m)
     origin = m.origin
     manifest = m.segments
     finished = m.finished
@@ -253,7 +264,14 @@ export function qualitySession(video, base, info, request, hooks) {
     const item = queue[0]
     const bytes = await item.blob.arrayBuffer()
     signal.throwIfAborted()
-    await updateBuffer(buffer, () => buffer.appendBuffer(bytes), signal)
+    trace.append(item.part.seq, 'start')
+    try {
+      await updateBuffer(buffer, () => buffer.appendBuffer(bytes), signal)
+    } catch (err) {
+      trace.append(item.part.seq, 'error', err)
+      throw err
+    }
+    trace.append(item.part.seq, 'end')
     signal.throwIfAborted()
     queue.shift()
     queuedBytes -= item.blob.size
@@ -331,7 +349,7 @@ export function qualitySession(video, base, info, request, hooks) {
     report()
     pump()
   }
-  return { prepare, mount, dispose, get hardware() { return hardware },
+  return { prepare, mount, dispose, observe: trace.snapshot, get hardware() { return hardware },
     async limit(limit, revision) {
       await patch({ limit, revision })
       // A request already in flight can contain bytes sent at the old

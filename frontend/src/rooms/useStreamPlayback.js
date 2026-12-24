@@ -38,7 +38,7 @@ export function updateBuffer(buffer, operation, signal) {
 }
 
 // Native playback and MediaSource use the same indexed MP4.
-export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange, onReload) {
+export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange, onReload, trace) {
   const url = movieBase + '/stream'
   const controller = new AbortController()
   const { signal } = controller
@@ -144,8 +144,10 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
         if (index >= starts.length || starts[index] > video.currentTime + (suspended ? 8 : AHEAD_SECONDS)) break
         const request = new AbortController()
         transfer = { index, request }
+        const timing = trace?.begin({ seq: index + 1, start: starts[index], end: starts[index] + movie.segments[index].d, size: movie.segments[index].size })
         try {
-          const data = await fetchFragment(movie.segments[index], movie.size, request.signal)
+          const data = await fetchFragment(movie.segments[index], movie.size, request.signal, timing)
+          timing?.finish()
           // Our muxer writes a moof starting with mfhd, numbered from one.
           // Check the body too, in case a cache reused bytes under new headers.
           const header = new DataView(await data.slice(0, 24).arrayBuffer())
@@ -162,6 +164,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
           }
         } catch (err) {
           if (request.signal.aborted) continue
+          timing?.fail(err)
           if ((err.status >= 400 && err.status < 500) || ++retries > 2) fallback('无法加载有效的视频分片，请稍后重试。', err)
           else retryTimer = setTimeout(() => { retryTimer = null; download() }, 2000)
           break
@@ -190,7 +193,9 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
         if (index !== next || !pending.has(index) || signal.aborted) continue
         const data = await pending.get(index).arrayBuffer()
         if (index !== next || !pending.has(index) || signal.aborted) continue
+        trace?.append(index + 1, 'start')
         await updateBuffer(buffer, () => buffer.appendBuffer(data), signal)
+        trace?.append(index + 1, 'end')
         if (signal.aborted) return
         if (!active) {
           active = true
@@ -207,6 +212,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
       }
       if (!signal.aborted && next === starts.length && source.readyState === 'open') source.endOfStream()
     } catch (err) {
+      trace?.append(next + 1, 'error', err)
       if (err.name === 'QuotaExceededError') {
         quotaRetryAt = video.currentTime + 1
         reportBuffer()

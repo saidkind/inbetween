@@ -31,6 +31,9 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 	name := auth.CurrentUser(r).Username
 	peer := &participant{name: name}
 	rm.connections[connection] = peer
+	viewID := r.URL.Query().Get("view")
+	boundMovie := rm.movie.ID
+	s.traffic.join(connection, viewID, name, rm.id, rm.name, boundMovie)
 	rm.viewers[ch] = name
 	s.advanceWatch(rm, time.Now())
 	s.scheduleSave(rm)
@@ -41,6 +44,7 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 		defer rm.mu.Unlock()
 		delete(rm.viewers, ch)
 		delete(rm.connections, connection)
+		s.traffic.leave(connection)
 		s.pool.withdraw("", connection)
 		s.viewerLeft(rm, peer, time.Now())
 		if len(rm.viewers) == 0 && !rm.deleted {
@@ -69,6 +73,10 @@ func (s *screenings) events(w http.ResponseWriter, r *http.Request) {
 		}
 		rm.mu.Lock()
 		deleted := rm.deleted
+		if boundMovie != rm.movie.ID {
+			boundMovie = rm.movie.ID
+			s.traffic.join(connection, viewID, name, rm.id, rm.name, boundMovie)
+		}
 		now := time.Now()
 		s.advanceWatch(rm, now)
 		view := rm.watchView(now)

@@ -20,9 +20,11 @@ const (
 
 // Reports describe the media element only. They never set the room clock.
 type watchReport struct {
-	Connection string `json:"connection"`
-	MovieID    string `json:"movieId"`
-	Round      uint64 `json:"round"`
+	Connection string  `json:"connection"`
+	MovieID    string  `json:"movieId"`
+	Round      uint64  `json:"round"`
+	Queued     float64 `json:"queued,omitempty"`
+	Limit      int     `json:"limit,omitempty"`
 	Reading
 }
 
@@ -305,16 +307,18 @@ func (s *screenings) reportWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rm.mu.Lock()
-	defer rm.mu.Unlock()
 	p := rm.connections[input.Connection]
 	if rm.deleted || p == nil || p.name != auth.CurrentUser(r).Username || input.MovieID == "" ||
 		input.MovieID != rm.movie.ID || input.Round != rm.watch.round {
+		rm.mu.Unlock()
 		httpx.Error(w, 409, "房间状态已更新。")
 		return
 	}
 	now := time.Now()
 	p.record(input.Reading, now)
 	s.advanceWatch(rm, now)
+	rm.mu.Unlock()
+	s.traffic.note(input.Connection, input, now, w.Header())
 	w.WriteHeader(http.StatusNoContent)
 }
 

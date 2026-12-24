@@ -21,7 +21,11 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 	if err != nil {
 		return nil, err
 	}
-	l := library{dir: dataDir, settings: store}
+	traffic := newTraffic(publicOrigin)
+	l := library{dir: dataDir, settings: store, traffic: traffic}
+	if direct != nil {
+		direct.traffic.Store(traffic)
+	}
 	// A conversion that was running when the server stopped is resumed before
 	// the library is served, so no movie stays stuck as "processing".
 	l.resumeConversions()
@@ -41,6 +45,7 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 		return nil, err
 	}
 	rooms.registerQuality(mux)
+	rooms.registerTraffic(mux)
 	rooms.pool.disabled = disableQuality
 	mux.HandleFunc("DELETE /api/rooms/{id}", auth.RequireAdmin(rooms.deleteRoom))
 	mux.HandleFunc("DELETE /api/movies/{id}", auth.RequireAdmin(rooms.deleteMovie))

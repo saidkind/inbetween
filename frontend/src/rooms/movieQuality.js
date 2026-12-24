@@ -57,7 +57,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
   }
   function diagnostics() {
     record('sample', { ...active?.stats?.(), download: state.speed })
-    const url = URL.createObjectURL(new Blob([JSON.stringify(events, null, 2)], { type: 'application/json' }))
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ playback: events, ...hooks.observer?.export() }, null, 2)], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url
     link.download = 'inbetween-playback.json'
@@ -65,6 +65,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
   function trackFrame(_, frame) {
+    hooks.observer?.frame(frame.mediaTime)
     if (!state.changing && !state.returning && !video.seeking) {
       if (!state.stopped) {
         lastFrame = frame.mediaTime
@@ -129,6 +130,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
   }
   function fail(error, request) {
     record('failed', { profile: request.id, reason: error.name })
+    hooks.observer?.failure(error)
     cancel()
     if (active && controlled && request.limit !== state.limit) active.limit(state.limit, ++revision).catch(runningError)
     interrupted = error.name === 'TypeError' || error.name === 'TimeoutError' || error.name === 'AbortError'
@@ -303,6 +305,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
   connect(hooks.connection())
   return {
     load, change, connect, setStreaming, diagnostics,
+    observe: at => active?.observe?.(at),
     remember(value) { state.remember = value; store.write(state) },
     inspectDirect: () => active?.inspectDirect?.(),
     retry(hold = false) {

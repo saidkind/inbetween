@@ -79,8 +79,14 @@ func (w limitedResponse) Write(data []byte) (int, error) {
 	written := 0
 	for len(data) > 0 {
 		size := min(len(data), 32*1024)
+		started := time.Now()
 		if err := w.session.budget.wait(w.ctx, size); err != nil {
 			return written, err
+		}
+		if meter, ok := w.ResponseWriter.(*meteredVideo); ok && meter.viewer != nil {
+			if elapsed := time.Since(started); elapsed >= time.Millisecond {
+				meter.viewer.history.add(time.Now().Unix(), meter.path, 0, elapsed)
+			}
 		}
 		n, err := w.ResponseWriter.Write(data[:size])
 		written += n
@@ -352,7 +358,11 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if j.failed {
+			failure := j.failure
 			p.mu.Unlock()
+			if failure != "" {
+				w.Header().Set("X-Video-Failure", failure)
+			}
 			httpx.Error(w, 503, "转码中断或时间轴异常，请重试或选择其他档位。")
 			return
 		}
@@ -380,6 +390,7 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		response := map[string]any{
 			"run": j.id, "origin": j.origin, "init": init, "segments": parts, "finished": done,
 			"encoder": j.transcoder.Encoder, "acceleration": j.transcoder.Acceleration,
+			"recentSpeed": j.recentSpeed(), "produced": j.produced, "held": j.held, "reused": sess.reused,
 			"hardware": j.transcoder.Encoder != "libx264", "firstMs": j.first.Milliseconds(), "speed": j.speed,
 		}
 		p.mu.Unlock()
@@ -413,7 +424,12 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		}
 		part.used = time.Now()
 		j.advance(part.End)
+		w.Header().Set("X-Video-Encode-Ms", strconv.FormatInt(part.encoded.Milliseconds(), 10))
+		w.Header().Set("X-Video-Ready-Ms", strconv.FormatInt(time.Since(part.ready).Milliseconds(), 10))
 		file, err = os.Open(part.path)
+		if err != nil {
+			w.Header().Set("X-Video-Failure", "cache")
+		}
 		w.Header().Set("X-Playback-Run", j.id)
 		w.Header().Set("X-Playback-Seq", strconv.Itoa(seq))
 	} else {
@@ -433,5 +449,8 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("X-Accel-Buffering", "no")
+	if s.traffic != nil {
+		w = s.traffic.wrap(w, r, false, sess.connection)
+	}
 	http.ServeContent(limitedResponse{w, ctx, sess}, r, "video.mp4", time.Time{}, file)
 }

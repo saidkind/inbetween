@@ -49,8 +49,10 @@ type mediaSession struct {
 
 type cacheEntry struct {
 	media.Fragment
-	path string
-	used time.Time
+	path    string
+	used    time.Time
+	ready   time.Time
+	encoded time.Duration
 }
 type encodeJob struct {
 	id, movie, version       string
@@ -65,6 +67,9 @@ type encodeJob struct {
 	idle                     time.Time
 	first                    time.Duration
 	speed                    float64
+	held                     bool
+	failure                  string
+	recent                   [3]struct{ duration, elapsed float64 }
 }
 
 func newQualityPool(dir string) *qualityPool {
@@ -293,6 +298,20 @@ func (p *qualityPool) acquireLocked(movie, path string, info media.QualityInfo, 
 	return j, nil
 }
 
+func (j *encodeJob) recentSpeed() float64 {
+	var d, t float64
+	for _, f := range j.recent {
+		if f.duration <= 0 {
+			return 0
+		}
+		d += f.duration
+		t += f.elapsed
+	}
+	if t <= 0 {
+		return 0
+	}
+	return d / t
+}
 func (j *encodeJob) advance(position float64) {
 	j.demand = max(j.demand, position+12)
 	select {
@@ -316,7 +335,8 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 		var busy time.Duration
 		last := time.Now()
 		publish := func(f media.Fragment, data []byte) error {
-			busy += time.Since(last)
+			elapsed := time.Since(last)
+			busy += elapsed
 			defer func() { last = time.Now() }()
 			// Block the FFmpeg stdout pipe instead of queuing the rest of the film.
 			for {
@@ -326,8 +346,10 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 					return ctx.Err()
 				}
 				if f.Start < j.demand || f.Seq == 0 {
+					j.held = false
 					break
 				}
+				j.held = true
 				p.mu.Unlock()
 				select {
 				case <-ctx.Done():
@@ -337,6 +359,7 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 			}
 			size := int64(len(data))
 			if !p.reserveLocked(size) {
+				j.failure = "cache"
 				p.mu.Unlock()
 				return errors.New("playback cache full")
 			}
@@ -350,6 +373,7 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 				p.used -= size
 				_ = os.Remove(filename)
 				if err != nil {
+					j.failure = "cache"
 					return err
 				}
 				return ctx.Err()
@@ -359,9 +383,12 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 			}
 			if f.Seq > 0 && busy > 0 {
 				j.speed = (f.End - origin) / busy.Seconds()
+				sample := &j.recent[f.Seq%len(j.recent)]
+				sample.duration = f.End - f.Start
+				sample.elapsed = elapsed.Seconds()
 			}
 			// Readers only access the file via this map, after a complete write.
-			j.parts[f.Seq] = &cacheEntry{Fragment: f, path: filename, used: time.Now()}
+			j.parts[f.Seq] = &cacheEntry{Fragment: f, path: filename, used: time.Now(), ready: time.Now(), encoded: elapsed}
 			j.last = f.Seq
 			j.produced = max(j.produced, f.End)
 			return nil
@@ -416,6 +443,7 @@ func (p *qualityPool) fallback(ctx context.Context, j *encodeJob) (media.Transco
 			return media.Transcoder{}, false
 		}
 	}
+	j.failure = ""
 	j.transcoder = next
 	return next, true
 }

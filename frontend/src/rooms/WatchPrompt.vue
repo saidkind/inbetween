@@ -1,10 +1,11 @@
 <script setup>
 import { computed } from 'vue'
 import { Check, Pause, Play } from 'lucide-vue-next'
+import { reason } from './incidentLabels.js'
 import { clock } from './playbackClock.js'
 
-const props = defineProps({ audience: { type: Object, required: true }, username: String, resumeAt: Number })
-const emit = defineEmits(['command'])
+const props = defineProps({ audience: { type: Object, required: true }, username: String, resumeAt: Number, diagnostic: Object, ahead: Number })
+const emit = defineEmits(['command', 'details'])
 const opening = computed(() => props.audience.phase === 'ready')
 const offline = computed(() => props.audience.phase === 'offline')
 const me = computed(() => props.audience.people.find(p => p.username === props.username))
@@ -37,6 +38,10 @@ function progress(p) {
         <span><Check v-if="p.ready" :size="14"/> {{ progress(p) }}</span>
       </li>
     </ul>
+    <p v-if="!opening && !offline">
+      本机连续可播 {{ clock(ahead) }}
+      <button v-if="diagnostic && audience.waitingFor === username" type="button" class="watch-reason" @click="emit('details')">{{ reason(diagnostic)[0] }} · 详情</button>
+    </p>
     <div class="watch-actions">
       <template v-if="opening">
         <button class="primary" type="button" @click="emit('command', me?.ready ? 'unready' : 'ready')">
@@ -58,6 +63,7 @@ function progress(p) {
   padding: 18px 22px; text-align: center; background: #18211df7; color: var(--ink);
   border: 1px solid #75816d; border-radius: 5px; box-shadow: 0 6px 24px #0005;
 }
+.watch-reason { background: none; border: 0; color: var(--accent); }
 .watch-prompt strong { font: 700 20px/1.4 var(--display); overflow-wrap: anywhere; }
 .watch-prompt b { color: var(--accent); font: 700 24px/1 var(--mono); }
 .watch-prompt ul { list-style: none; padding: 0; margin: 10px 0 14px; max-height: 110px; overflow:auto; }
@@ -69,7 +75,8 @@ function progress(p) {
 .watch-actions button { font-size: 13px; min-height: 35px; padding: 6px 12px; }
 @container (max-width: 500px) {
   .watch-prompt { padding: 8px 10px; max-height: 96%; }
-  .watch-prompt strong { font-size: 16px; }
+  .watch-reason { background: none; border: 0; color: var(--accent); }
+.watch-prompt strong { font-size: 16px; }
   .watch-prompt ul { margin:4px 0; }
   .watch-actions button { padding: 3px 6px; min-height: 28px; }
 }

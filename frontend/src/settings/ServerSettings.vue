@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import TrafficPanel from './TrafficPanel.vue'
 import { Check, HardDrive } from 'lucide-vue-next'
 import { apiFetch } from '../shared/session.js'
 import { applySettings, loadSettings, settings } from '../shared/settings.js'
@@ -52,6 +53,7 @@ async function save() {
 
 <template>
   <header class="page-heading"><h1>服务器设置</h1></header>
+  <TrafficPanel/>
   <section class="settings-sheet" aria-labelledby="limit-title">
     <div class="settings-plate">
       <h2 id="limit-title"><HardDrive :size="19" aria-hidden="true"/>电影上传上限</h2>

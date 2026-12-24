@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"inbetween/internal/auth"
 	"inbetween/internal/httpx"
@@ -16,6 +17,7 @@ type DirectMedia struct {
 	Origin  string
 	tickets *auth.MediaTickets
 	handler http.Handler
+	traffic atomic.Pointer[trafficMonitor]
 }
 
 // HTTPSOrigin accepts the public address of a listener, without a path or credentials.
@@ -39,7 +41,7 @@ func NewDirectMedia(accounts *auth.Service, dir, address string) (*DirectMedia, 
 	if err != nil {
 		return nil, err
 	}
-	l := library{dir: dir}
+	d := &DirectMedia{Origin: "https://" + u.Host, tickets: tickets}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -47,9 +49,14 @@ func NewDirectMedia(accounts *auth.Service, dir, address string) (*DirectMedia, 
 	})
 	mux.Handle("GET /api/movies/{id}/video", tickets.Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.SetPathValue("kind", "video")
+		l := library{dir: dir}
+		if t := d.traffic.Load(); t != nil {
+			w = t.wrap(w, r, true, "")
+		}
 		l.media(w, r)
 	})))
-	return &DirectMedia{Origin: "https://" + u.Host, tickets: tickets, handler: mux}, nil
+	d.handler = mux
+	return d, nil
 }
 
 func (d *DirectMedia) ServeHTTP(w http.ResponseWriter, r *http.Request) {

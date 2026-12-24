@@ -26,7 +26,9 @@ function checked(response) {
   throw error
 }
 
-export function movieTransport(base, signal, onRoute) {
+export function movieTransport(base, signal, onRoute, view) {
+  const tag = view ? 'view=' + encodeURIComponent(view) : ''
+  const videoURL = () => direct ? directURL('/video') + (tag ? '&' + tag : '') : base + '/video' + (tag ? '?' + tag : '')
   let grant
   let direct = false
   const directURL = path => grant.origin + base + path + '?ticket=' + encodeURIComponent(grant.ticket)
@@ -73,7 +75,7 @@ export function movieTransport(base, signal, onRoute) {
 
   // A proxy can ignore Range and return the entire movie, or replay a
   // cached response for another offset. Never append either to MediaSource.
-  async function fragment({ offset, size }, total, streamSignal) {
+  async function fragment({ offset, size }, total, streamSignal, timing) {
     const end = offset + size - 1
     const headers = { Range: 'bytes=' + offset + '-' + end }
     function read(url, init, timeout) {
@@ -90,6 +92,7 @@ export function movieTransport(base, signal, onRoute) {
         for (;;) {
           const { done, value } = await reader.read()
           if (done) break
+          if (!received) timing?.first(response.headers)
           received += value.byteLength
           if (received > size) throw new Error('oversized movie range')
           parts.push(value)
@@ -106,14 +109,14 @@ export function movieTransport(base, signal, onRoute) {
           if (!renewed) throw new Error('direct route disabled')
           grant = renewed
         }
-        return await read(directURL('/video'), options, 6500)
+        return await read(videoURL(), options, 6500)
       } catch (error) {
         if (streamSignal.aborted || signal.aborted) throw error
         relay()
       }
     }
-    return read(base + '/video', { credentials: 'same-origin' }, 20000)
+    return read(videoURL(), { credentials: 'same-origin' }, 20000)
   }
 
-  return { connect, relay, fragment, videoURL: () => direct ? directURL('/video') : base + '/video' }
+  return { connect, relay, fragment, videoURL }
 }

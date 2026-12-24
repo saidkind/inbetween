@@ -1,4 +1,5 @@
 <script setup>
+import { evidence, incidentTitle, reason, eventId } from './incidentLabels.js'
 import QualityPanel from './QualityPanel.vue'
 import { qualityName } from './movieQuality.js'
 import MoviePicker from '../library/MoviePicker.vue'
@@ -85,7 +86,7 @@ async function finishUpload() {
   if (selected) uploading.value = false
 }
 
-const { quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+const { observer, quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
   streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
   error, mediaError, mediaRoute, directOrigin, inspectDirect, command, canPlay, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
   initialSubtitleId: props.room.subtitleId, username: props.username,
@@ -122,6 +123,19 @@ const floating = computed(() => playerMode.value === 'floating')
 const fullscreen = computed(() => ['native', 'expanded'].includes(playerMode.value))
 const qualityOpen = ref(false)
 const watchOpen = ref(false)
+const diagnostic = computed(() => observer.state.notice)
+const showDiagnostic = computed(() => diagnostic.value && !waiting.value && !qualityOpen.value &&
+  !watchOpen.value && !infoOpen.value && !chatOpen.value && !mediaError.value &&
+  ((!quality.issue && !streamWarning.value) || ['stall', 'offline', 'manual'].includes(diagnostic.value.kind)))
+const diagnosticFocus = ref('')
+async function openDiagnostic() {
+  const id = eventId(diagnostic.value)
+  observer.dismiss()
+  diagnosticFocus.value = ''
+  if (fullscreen.value) watchOpen.value = true
+  await nextTick()
+  diagnosticFocus.value = id
+}
 const waiting = computed(() => connected.value && !playing.value && !!audience.value?.phase)
 const stalled = computed(() => audience.value?.people.find(p => p.stallSeconds >= 3))
 const playLabel = computed(() => {
@@ -335,9 +349,9 @@ onBeforeUnmount(() => {
             <Play :size="24" fill="currentColor"/><span v-if="blocked">加入同步播放</span>
           </span>
         </button>
-        <WatchPrompt v-if="waiting" :audience="audience" :username="username" :resume-at="resumeAt" @command="command"/>
+        <WatchPrompt v-if="waiting" :diagnostic="diagnostic" :ahead="observer.state.ahead" @details="openDiagnostic" :audience="audience" :username="username" :resume-at="resumeAt" @command="command"/>
         <output v-if="catchingUp && !notice" class="player-notice">正在等对方跟上进度…</output>
-        <output v-else-if="playing && stalled && !notice && !streamWarning" class="player-notice">{{ stalled.username === username ? '本机' : stalled.username }} 正在缓冲…</output>
+        <output v-else-if="playing && stalled && !notice && !streamWarning && !diagnostic" class="player-notice">{{ stalled.username === username ? '本机' : stalled.username }} 正在缓冲…</output>
         <div v-if="canResume" class="resume-film" role="group" aria-label="房间续播">
           <strong>{{ filmTitle(movie.videoName) }}</strong>
           <p>上次观看至 <time>{{ clock(resumeAt) }}</time>
@@ -350,6 +364,15 @@ onBeforeUnmount(() => {
         </div>
         <ChatDanmaku v-if="showDanmaku" :key="movie.id" ref="danmaku" :messages="chat.messages"
           :interactive="fullscreen && !chatOpen" @open="openChat"/>
+        <aside v-if="showDiagnostic"
+          class="diagnostic-toast" role="status" @pointerdown.stop @click.stop @dblclick.stop>
+          <button class="dismiss" type="button" aria-label="关闭诊断提示" @click="observer.dismiss"><X :size="15"/></button>
+          <strong>{{ diagnostic.kind === 'stall' && !diagnostic.open ? '播放已恢复 · ' : '' }}{{ incidentTitle(diagnostic) }}</strong>
+          <p>{{ reason(diagnostic)[0] }}。{{ evidence(diagnostic) }}。</p>
+          <p>{{ reason(diagnostic)[2] }}</p>
+          <button type="button" @click="openDiagnostic">查看详情</button>
+          <button type="button" @click="qualityOpen = true">打开画质与带宽</button>
+        </aside>
         <output v-if="notice" class="player-notice">{{ notice }}</output>
         <section v-if="infoOpen" class="playback-info" aria-label="播放信息与快捷键">
           <button type="button" aria-label="关闭播放信息" @click="infoOpen = false"><X :size="17"/></button>
@@ -365,13 +388,13 @@ onBeforeUnmount(() => {
         </section>
         <QualityPanel v-if="qualityOpen" :state="quality" :controls="qualityControls" :supported="streamSupported" :streaming="streamEnabled"
           :ahead="bufferedAhead(buffer.buffered, elapsed, duration)" :route="routeLabels[mediaRoute].label" @close="qualityOpen = false" @stream="toggleStream"/>
-        <div v-else-if="quality.issue" class="stream-warning">
+        <div v-else-if="quality.issue && !showDiagnostic" class="stream-warning">
           <TriangleAlert :size="20"/><div role="alert"><strong>画质设置未生效</strong><p>{{ quality.issue }}</p></div>
           <button class="stream-retry" type="button" @click="qualityOpen = true">查看设置</button>
           <button v-if="!quality.stopped" class="stream-dismiss" aria-label="关闭画质提示" type="button" @click="quality.issue = ''"><X :size="16"/></button>
         </div>
         <output v-else-if="(quality.pending || quality.returning) && !notice" class="player-notice">{{ quality.changing || quality.returning ? '正在对齐画面…' : '正在准备新画质…' }}</output>
-        <div v-else-if="streamWarning" class="stream-warning">
+        <div v-else-if="streamWarning && !showDiagnostic" class="stream-warning">
           <TriangleAlert :size="22" aria-hidden="true"/>
           <div role="alert">
             <strong>5 分钟缓冲{{ streamWarning.interrupted ? '已中断' : '开启失败' }}</strong>
@@ -424,7 +447,8 @@ onBeforeUnmount(() => {
     <aside class="room-sidebar">
     <Teleport :to="screen || 'body'" :disabled="!fullscreen">
       <WatchStatus v-if="movie && (!fullscreen || watchOpen)" :audience="audience" :username="username"
-        :connected="connected" :overlay="fullscreen" @command="command" @close="watchOpen = false"/>
+        :observer="observer" :room-id="room.id" :can-manage="canManage" :focus="diagnosticFocus"
+        @export="qualityControls.diagnostics" :connected="connected" :overlay="fullscreen" @command="command" @close="watchOpen = false"/>
     </Teleport>
     <VoiceChat :base="base" :player="player"/>
     <Teleport :to="screen || 'body'" :disabled="!fullscreen">
@@ -437,3 +461,15 @@ onBeforeUnmount(() => {
   </div>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
 </template>
+
+<style scoped>
+.diagnostic-toast {
+  position: absolute; z-index: 3; top: 12px; left: 12px; width: min(395px, calc(100% - 24px));
+  background: #15201ef5; color: #f7f1df; padding: 12px 16px; border-left: 3px solid #eac88b;
+  box-shadow: 0 4px 24px #0005; font-size: 13px; line-height: 1.45; text-align: left;
+}
+.diagnostic-toast p { margin: 4px 0; color: #ded7c6; }
+.diagnostic-toast button { background: none; color: #eac88b; padding: 4px 14px 0 0; border: none; }
+.diagnostic-toast button:hover { text-decoration: underline; }
+.diagnostic-toast .dismiss { float: right; padding: 2px; }
+</style>
