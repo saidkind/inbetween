@@ -25,7 +25,7 @@ function playbackKey(event) {
 }
 
 export function usePlayerControls({ player, playing, connected, duration, mediaError, toggle, seek, command,
-  track, showSubtitles, subtitleFailed, fullScreen, pipBody, controlsActivity }) {
+  track, showSubtitles, fullScreen, pipBody, controlsActivity }) {
   const volume = ref(savedVolume())
   const muted = ref(false)
   const showDanmaku = ref(true)
@@ -121,7 +121,6 @@ export function usePlayerControls({ player, playing, connected, duration, mediaE
         if (!track.value) hint('当前影片没有字幕')
         else {
           showSubtitles.value = !showSubtitles.value
-          subtitleFailed.value = false
           hint(showSubtitles.value ? '字幕已开启' : '字幕已关闭')
         }
         break

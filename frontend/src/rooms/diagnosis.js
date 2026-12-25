@@ -37,11 +37,12 @@ export function diagnose(s) {
 
 export function failureCode(error) {
   if (error?.videoFailure === 'cache') return 'cache'
-  if (/浏览器无法解码/.test(error?.message)) return 'decode'
+  if (/浏览器无法解码|影片解码失败/.test(error?.message)) return 'decode'
+  if (error?.name === 'NetworkError') return 'network'
   if (error?.status === 429) return 'busy'
   if (error?.status === 410) return 'expired'
   if (error?.name === 'QuotaExceededError') return 'quota'
-  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'timeout'
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || error?.status === 408 || error?.status === 504) return 'timeout'
   if (/分片来源|时间轴不连续|乱序|分片长度|分片超过预期|原片索引范围|oversized movie range|MP4 fragment sequence|incorrect movie range|incomplete movie range/.test(error?.message)) return 'sequence'
   return ''
 }

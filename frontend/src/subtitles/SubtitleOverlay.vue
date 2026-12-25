@@ -2,19 +2,18 @@
 import { apiFetch } from '../shared/session.js'
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { withScriptResolution } from './assResolution.js'
-import { syncAssAnimations, syncPgsFrames } from './subtitleClock.js'
+import { syncAssAnimations } from './subtitleClock.js'
+import { attachPgs } from './pgsPlayback.js'
 
 const props = defineProps({ video: HTMLVideoElement, src: String, kind: String, offset: Number, scale: Number })
-const emit = defineEmits(['error'])
+const emit = defineEmits(['error', 'status'])
 const container = ref(null)
-const canvas = ref(null)
 const abort = new AbortController()
 let styled, bitmap
 
 function applyOffset() {
   if (styled) styled.delay = props.offset
-  // libpgs advances the subtitle clock for a positive offset.
-  if (bitmap) bitmap.timeOffset = -props.offset
+  bitmap?.setOffset(props.offset)
 }
 watch(() => props.offset, applyOffset)
 
@@ -47,17 +46,15 @@ onMounted(async () => {
       if (!props.video.paused && props.video.readyState >= 3) props.video.dispatchEvent(new Event('playing'))
       syncAssAnimations(props.video, container.value, abort.signal)
     } else {
+      emit('status', { phase: 'loading' })
       const [{ PgsRenderer }, { default: workerUrl }] = await Promise.all([
         import('libpgs'), import('libpgs/dist/libpgs.worker.js?url'),
       ])
       if (abort.signal.aborted) return
-      bitmap = new PgsRenderer({
-        video: props.video, canvas: canvas.value, workerUrl,
-        timeOffset: -props.offset,
-        subUrl: new URL(props.src, location.href).href,
+      const create = (canvas, timeOffset) => new PgsRenderer({
+        video: props.video, canvas, workerUrl, timeOffset, subUrl: new URL(props.src, location.href).href,
       })
-      syncPgsFrames(props.video, bitmap, abort.signal)
-      await bitmap.ready
+      bitmap = attachPgs(props.video, container.value, create, props.offset, abort.signal, status => emit('status', status))
     }
   } catch {
     if (!abort.signal.aborted) emit('error')
@@ -66,17 +63,14 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   abort.abort()
   styled?.destroy()
-  bitmap?.dispose()
 })
 </script>
 
 <template>
-  <div ref="container" class="subtitle-overlay" :style="{ '--subtitle-scale': scale || 1 }">
-    <canvas v-if="kind === 'pgs'" ref="canvas"></canvas>
-  </div>
+  <div ref="container" class="subtitle-overlay" :style="{ '--subtitle-scale': scale || 1 }"></div>
 </template>
 
 <style scoped>
 .subtitle-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.subtitle-overlay :deep(canvas) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 </style>

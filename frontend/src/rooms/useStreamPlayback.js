@@ -1,3 +1,5 @@
+import { transferRetry } from './transferRetry.js'
+import { mediaProblem, requestProblem } from '../shared/mediaErrors.js'
 import { queuedRanges } from './playbackBuffer.js'
 
 // Fetch whole fragments until the start of the next one is over five minutes ahead.
@@ -38,7 +40,7 @@ export function updateBuffer(buffer, operation, signal) {
 }
 
 // Native playback and MediaSource use the same indexed MP4.
-export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange, onReload, trace) {
+export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange, onReload, trace, onRecovery) {
   const url = movieBase + '/stream'
   const controller = new AbortController()
   const { signal } = controller
@@ -56,6 +58,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
   const appended = new Set()
   let quotaRetryAt = 0
   let retryTimer
+  const recovery = transferRetry(signal, download, onRecovery)
   // Keep overflow as compressed blobs until the browser has room to append them.
   // Only this player holds them, and only inside its five-minute lookahead.
   const pending = new Map()
@@ -128,6 +131,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
     }
     clearTimeout(retryTimer)
     retryTimer = null
+    recovery.reset()
     retries = 0
     quotaRetryAt = 0
     reportBuffer()
@@ -135,7 +139,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
   }
 
   async function download() {
-    if (downloading || retryTimer || signal.aborted) return
+    if (downloading || retryTimer || recovery.waiting || signal.aborted) return
     downloading = true
     try {
       while (!signal.aborted) {
@@ -156,6 +160,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
               header.getUint32(12) !== 0x6d666864 || header.getUint32(20) !== index + 1) {
             throw new Error('unexpected MP4 fragment sequence')
           }
+          recovery.reset()
           retries = 0
           if (index >= next && starts[index] <= video.currentTime + AHEAD_SECONDS) {
             pending.set(index, data)
@@ -165,7 +170,8 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
         } catch (err) {
           if (request.signal.aborted) continue
           timing?.fail(err)
-          if ((err.status >= 400 && err.status < 500) || ++retries > 2) fallback('无法加载有效的视频分片，请稍后重试。', err)
+          if (active && recovery.schedule(err)) break
+          if ((err.status >= 400 && err.status < 500) || ++retries > 2) fallback(requestProblem(err, '无法加载有效的视频分片，请稍后重试。'), err)
           else retryTimer = setTimeout(() => { retryTimer = null; download() }, 2000)
           break
         } finally {
@@ -245,7 +251,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
     try {
       init = await (await fetchFragment({ offset: 0, size: info.initSize }, info.size, signal)).arrayBuffer()
     } catch (err) {
-      return fallback('无法加载影片的初始化数据，请检查网络连接。', err)
+      return fallback(requestProblem(err, '无法加载影片的初始化数据。'), err)
     }
     if (signal.aborted) return
     source = new MediaSource()
@@ -265,7 +271,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
       } catch (err) { fallback('浏览器无法初始化视频缓冲区。', err) }
     }, { once: true, signal })
     timer = setTimeout(() => fallback('浏览器启动分片播放超时。'), 10000)
-    video.addEventListener('error', () => fallback('浏览器无法解码这部影片的分片。'), { signal })
+    video.addEventListener('error', () => fallback(mediaProblem(video.error?.code)), { signal })
     onReload?.()
     video.src = objectUrl
   }
@@ -280,7 +286,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
         return
       }
     } catch (err) {
-      return fallback('无法获取影片信息，请检查网络连接后重试。', err)
+      return fallback(requestProblem(err, '无法获取影片信息。'), err)
     }
     if (info.status !== 'ready' || !info.codecs || !info.segments?.length) {
       return fallback('这部影片没有可用的分片索引。')
@@ -294,6 +300,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
     } catch (err) { fallback('无法使用这部影片的分片索引。', err) }
   }
 
+  dispose.retryTransfer = recovery.retry
   dispose.suspend = value => { suspended = value; if (buffer && !value) pump() }
   checkStream()
   return dispose

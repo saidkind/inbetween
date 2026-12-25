@@ -1,10 +1,11 @@
+import { mediaProblem, requestProblem } from '../shared/mediaErrors.js'
 import { createPartTrace } from './diagnosis.js'
 import { transferMeter } from './watchStatus.js'
 import { movieTransport } from './movieTransport.js'
 import { attachStream } from './useStreamPlayback.js'
 import { bufferedRanges } from './playbackBuffer.js'
 
-export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaError, onStreamStatus, onBufferChange, view }) {
+export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaError, onRecovery, onStreamStatus, onBufferChange, view }) {
   const controller = new AbortController()
   const { signal } = controller
   const route = movieTransport(base, signal, onRoute, view)
@@ -52,9 +53,23 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
 
   for (const event of ['waiting', 'stalled', 'seeking', 'play']) video.addEventListener(event, watchStall, { signal })
   for (const event of ['playing', 'canplay']) video.addEventListener(event, clearStall, { signal })
-  video.addEventListener('error', () => {
-    if (video.src.startsWith('blob:')) return // The fragment player owns this source and its fallback.
-    if (!recoverFile()) onMediaError()
+  video.addEventListener('error', async () => {
+    const error = video.error
+    if (!error || video.src.startsWith('blob:') || recoverFile()) return
+    onMediaError(mediaProblem(error.code), error.code === 3)
+    if (error.code !== 4 && error.code !== 2) return
+    // A failed HTTP request and an unsupported format can both give code 4.
+    // Probe headers only, and ignore replies for a source the viewer has left.
+    let problem
+    try {
+      const response = await fetch(route.videoURL(), {
+        method: 'HEAD', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      })
+      if (!response.ok) problem = requestProblem(response)
+    } catch (err) { problem = requestProblem(err, mediaProblem(error.code)) }
+    if (!signal.aborted && video.error === error) {
+      onMediaError(problem || mediaProblem(error.code), !problem && error.code === 4)
+    }
   }, { signal })
 
   // A viewer can inspect a self-signed endpoint in its own tab. Retest only
@@ -106,7 +121,7 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     stopStream = attachStream(video, base, streamStatus, fragment, ranges => {
       queued = ranges
       reportBuffer()
-    }, onReload, trace)
+    }, onReload, trace, onRecovery)
   }
 
   function setStreaming(enabled) {
@@ -133,5 +148,9 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     video.removeAttribute('src')
     video.load()
   }
-  return { inspectDirect, setStreaming, dispose, observe: at => stopStream ? trace?.snapshot(at) : null, suspend: value => stopStream?.suspend?.(value), speed: () => stopStream ? meter.speed(performance.now()) : null }
+  function retryTransfer() {
+    if (stopStream) stopStream.retryTransfer()
+    else if (routeReady && !signal.aborted) loadFile()
+  }
+  return { inspectDirect, setStreaming, retryTransfer, dispose, observe: at => stopStream ? trace?.snapshot(at) : null, suspend: value => stopStream?.suspend?.(value), speed: () => stopStream ? meter.speed(performance.now()) : null }
 }

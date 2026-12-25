@@ -1,4 +1,5 @@
 import { reactive, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
+import { mediaProblem } from '../shared/mediaErrors.js'
 import { createPlaybackSync } from './playbackSync.js'
 import { playbackDiagnostics, queuedSeconds } from './playbackDiagnostics.js'
 import { readWatchStatus } from './watchStatus.js'
@@ -17,6 +18,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     },
     cancel: () => activePlayback?.cancel(),
     retry: () => activePlayback?.retry(),
+    retryTransfer: () => activePlayback?.retryTransfer(),
     holdAndRetry: () => activePlayback?.retry(true),
     diagnostics: () => activePlayback?.diagnostics(),
     remember: value => activePlayback?.remember(value),
@@ -146,7 +148,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     v.play().then(() => { blocked.value = false }).catch(e => {
       if (disposed || v !== player.value || e.name === 'AbortError') return
       if (e.name === 'NotAllowedError') blocked.value = true
-      else mediaError.value = '无法播放此影片，请检查浏览器是否支持它的视频和音频编码。'
+      else if (!mediaError.value && !v.src.startsWith('blob:')) mediaError.value = mediaProblem(v.error?.code)
     })
   }
   function positionAt(now) {
@@ -237,6 +239,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       video?.readyState >= 3 && video.videoWidth === 0 && video.videoHeight === 0) {
       video.pause()
       quality.returning = false
+      quality.offerTranscode = true
       mediaError.value = '浏览器只识别了音轨，无法显示原画。'
       return
     }
@@ -322,8 +325,12 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
         report()
       },
       onRoute(route, origin) { mediaRoute.value = route; directOrigin.value = origin || '' },
-      onReload() { updateElapsed(); mediaError.value = '' },
-      onMediaError() { quality.returning = false; mediaError.value = '无法读取影片，请确认此浏览器支持影片的编码。' },
+      onReload() { updateElapsed(); mediaError.value = ''; quality.offerTranscode = false },
+      onMediaError(message, offerTranscode) {
+        quality.returning = false
+        quality.offerTranscode = offerTranscode
+        mediaError.value = message
+      },
       onStreamStatus(status, reason) {
         streamWarning.value = status === 'fallback'
           ? { interrupted: streamStatus.value === 'active', reason }

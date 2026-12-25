@@ -4,8 +4,8 @@ import { Captions, RotateCcw, Minus, Plus } from 'lucide-vue-next'
 import SubtitleForm from '../subtitles/SubtitleForm.vue'
 import { SUBTITLE_SIZE_MAX, SUBTITLE_SIZE_MIN, SUBTITLE_SIZE_STEP } from '../subtitles/subtitleSize.js'
 
-const props = defineProps({ movie: { type: Object, required: true }, offset: Number, connected: Boolean, subtitleFailed: Boolean, tracks: { type: Array, required: true }, selectedId: String })
-const emit = defineEmits(['updated', 'clear-error', 'command'])
+const props = defineProps({ movie: { type: Object, required: true }, offset: Number, connected: Boolean, message: String, loading: Boolean, tracks: { type: Array, required: true }, selectedId: String })
+const emit = defineEmits(['updated', 'retry', 'command'])
 const showSubtitles = defineModel({ type: Boolean, required: true })
 const size = defineModel('size', { type: Number, required: true })
 const uploadDetails = ref(null)
@@ -27,8 +27,11 @@ function setOffset() {
           <option v-for="track in tracks" :key="track.id" :value="track.id">{{ track.label }}</option>
         </select>
       </label>
-      <label class="subtitle-switch"><input type="checkbox" v-model="showSubtitles" @change="emit('clear-error')">本机显示字幕</label>
-      <p v-if="subtitleFailed" class="error" role="status">字幕加载失败，可关闭再开启字幕重试。</p>
+      <label class="subtitle-switch"><input type="checkbox" v-model="showSubtitles">本机显示字幕</label>
+      <p v-if="message" :class="loading ? 'sync-note' : 'error'" role="status">
+        {{ message }}
+        <button v-if="!loading" type="button" class="reset" @click="emit('retry')">重试字幕</button>
+      </p>
       <div class="subtitle-size">
         <label for="subtitle-size">本机字幕大小</label><output for="subtitle-size">{{ size }}%</output>
         <input id="subtitle-size" class="console-slider" type="range" :min="SUBTITLE_SIZE_MIN" :max="SUBTITLE_SIZE_MAX" :step="SUBTITLE_SIZE_STEP"

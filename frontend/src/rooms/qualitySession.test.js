@@ -155,3 +155,66 @@ test('handoff seeks before preroll, mounts the latest position once, then PATCH 
   assert.equal(polls.length, 3)
   assert.match(polls[2], /from=10$/)
 })
+
+test('transcode retries the missing sequence on the same run and a lost lease heartbeat does not reset playback', async t => {
+  const appended = [], requested = [], notices = [], failures = []
+  let renewed, attempts = 0
+  const video = Object.assign(new EventTarget(), {
+    readyState: 4, duration: 70, buffered: { length: 1, start: () => 50, end: () => 62 },
+  })
+  class Source extends EventTarget {
+    constructor() {
+      super()
+      queueMicrotask(() => this.dispatchEvent(new Event('sourceopen')))
+    }
+    static isTypeSupported() { return true }
+    addSourceBuffer() {
+      return Object.assign(new EventTarget(), {
+        buffered: video.buffered,
+        appendBuffer(bytes) {
+          appended.push(new DataView(bytes).getUint32(20))
+          queueMicrotask(() => this.dispatchEvent(new Event('updateend')))
+        },
+      })
+    }
+  }
+  replaceGlobal(t, 'MediaSource', Source)
+  t.mock.method(URL, 'createObjectURL', () => 'blob:one')
+  t.mock.method(URL, 'revokeObjectURL', () => {})
+  t.mock.method(globalThis, 'setInterval', (fn, ms) => { if (ms === 15000) renewed = fn })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method === 'POST') return Response.json({ id: 'media' })
+    if (options.method === 'PATCH') throw new TypeError('Failed to fetch')
+    if (options.method === 'DELETE') return new Response(null, { status: 204 })
+    if (url.includes('/manifest')) {
+      return Response.json({ run: 'run1', origin: 50, init: { seq: 0, size: 24, codecs: 'avc1' }, finished: true,
+        segments: Array.from({ length: 5 }, (_, i) => ({ seq: i + 1, size: 24, start: 50 + 4 * i, end: 54 + 4 * i })) })
+    }
+    const seq = url.endsWith('/init') ? 0 : Number(url.split('/').at(-1))
+    requested.push(seq)
+    if (seq === 4 && ++attempts <= 3) return new Response(null, { status: 503 })
+    return new Response(header(seq), { headers: { 'X-Playback-Run': 'run1', 'X-Playback-Seq': String(seq) } })
+  })
+  const session = qualitySession(video, base, info, request, {
+    long: () => true, position: () => 51, buffer() {},
+    failed: error => failures.push(error), recovery: message => notices.push(message),
+  })
+  t.after(session.dispose)
+  await session.prepare()
+  await session.mount(51)
+  await setImmediate()
+  assert.deepEqual(appended, [0, 1, 2, 3])
+  video.currentTime = 53.875
+  await renewed()
+  for (let i = 0; i < 3; i++) {
+    session.retryTransfer()
+    await setImmediate()
+  }
+  assert.deepEqual(failures, [])
+  assert.match(notices[0], /503/)
+  assert.equal(notices.at(-1), '')
+  assert.deepEqual(requested, [0, 1, 2, 3, 4, 4, 4, 4, 5])
+  assert.deepEqual(appended, [0, 1, 2, 3, 4, 5])
+  assert.equal(video.currentTime, 53.875)
+  assert.equal(video.src, 'blob:one')
+})

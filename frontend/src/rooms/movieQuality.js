@@ -1,13 +1,20 @@
+import { requestProblem, transientRequest } from '../shared/mediaErrors.js'
 import { attachMoviePlayback } from './attachMoviePlayback.js'
 import { fetchQualities, qualitySession } from './qualitySession.js'
 
 export const original = { id: 'original' }
 export const qualityDefaults = () => ({
   info: null, current: original, limit: 0, pending: null, loading: false, changing: false, returning: false, stats: null,
-  issue: '', stopped: false, slow: false, holding: false, hardware: false, speed: null, remember: false,
+  issue: '', recovery: '', offerTranscode: false, stopped: false, slow: false, holding: false, hardware: false, speed: null, remember: false,
 })
 export function qualityName(q) {
   return q.id === 'original' ? '原画' : q.bitrate / 1e6 + ' Mbps'
+}
+
+function qualityProblem(error, fallback) {
+  if (error.detail && (error.videoFailure === 'encoder' || [400, 409, 422].includes(error.status))) return error.detail
+  if (error.name === 'SyntaxError') return '服务器返回的画质信息无效。'
+  return requestProblem(error, error.message || fallback)
 }
 
 function preference(username, base) {
@@ -87,7 +94,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
         if (!disposed()) { state.info = info; state.issue = '' }
         return info
       }).catch(error => {
-        if (!disposed()) state.issue = error.message || '无法获取可用画质。'
+        if (!disposed()) state.issue = qualityProblem(error, '无法获取可用画质。')
       }).finally(() => {
         loading = null
         if (!disposed()) state.loading = false
@@ -116,7 +123,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
     state.hardware = false
     state.stats = state.speed = null
     hooks.onReload()
-    active = attachMoviePlayback(video, base, hooks)
+    active = attachMoviePlayback(video, base, { ...hooks, onRecovery: message => { state.recovery = message } })
     if (long) active.setStreaming(true)
     else hooks.onStreamStatus('off')
   }
@@ -133,8 +140,8 @@ export function attachQualityPlayer(video, base, state, hooks) {
     hooks.observer?.failure(error)
     cancel()
     if (active && controlled && request.limit !== state.limit) active.limit(state.limit, ++revision).catch(runningError)
-    interrupted = error.name === 'TypeError' || error.name === 'TimeoutError' || error.name === 'AbortError'
-    state.issue = interrupted ? '视频连接中断，请检查网络后重试。' : error.message || '画质切换失败，请重试。'
+    interrupted = transientRequest(error)
+    state.issue = qualityProblem(error, '画质切换失败，请重试。')
     retry = request
     state.slow = !!error.slow
     if (state.changing || !active || (controlled && video.seeking && video.readyState < 2)) {
@@ -234,6 +241,9 @@ export function attachQualityPlayer(video, base, state, hooks) {
           active = null
           seek(to)
         },
+        recovery(message) {
+          if (session === active) state.recovery = message
+        },
         failed(error) {
           if (session === active) runningError(error)
           else if (session === candidate) fail(error, request)
@@ -305,6 +315,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
   connect(hooks.connection())
   return {
     load, change, connect, setStreaming, diagnostics,
+    retryTransfer: () => active?.retryTransfer(),
     observe: at => active?.observe?.(at),
     remember(value) { state.remember = value; store.write(state) },
     inspectDirect: () => active?.inspectDirect?.(),

@@ -36,7 +36,8 @@ const movie = ref(props.room.movie)
 const movieBase = computed(() => movie.value ? '/api/movies/' + movie.value.id : '')
 const tracks = computed(() => subtitleTracks(movie.value))
 const showSubtitles = ref(true)
-const subtitleFailed = ref(false)
+const subtitleState = ref(null)
+const subtitleVersion = ref(0)
 const base = '/api/rooms/' + props.room.id
 const picker = ref(false)
 const uploading = ref(false)
@@ -92,7 +93,6 @@ const { observer, quality, qualityControls, audience, catchingUp, report, update
   initialSubtitleId: props.room.subtitleId, username: props.username,
   onDeleted: () => emit('deleted'),
   onMovieChange(nextMovie) {
-    subtitleFailed.value = false
     if (picker.value) {
       movieAtPickerOpen = nextMovie?.id || ''
       if (!picking.value) pickError.value = '房间里的电影已更换，请核对后再放映。'
@@ -101,7 +101,26 @@ const { observer, quality, qualityControls, audience, catchingUp, report, update
 })
 const track = computed(() => tracks.value.find(t => t.id === subtitleId.value) || tracks.value[0])
 const trackURL = computed(() => track.value ? movieBase.value + '/subtitles/' + track.value.id : '')
-watch(trackURL, () => { subtitleFailed.value = false })
+const subtitleKey = computed(() => trackURL.value + ':' + subtitleVersion.value)
+watch([subtitleKey, showSubtitles], () => { subtitleState.value = null }, { flush: 'sync' })
+function subtitleError() {
+  subtitleState.value = { phase: 'failed', reason: '请检查连接和字幕文件。' }
+}
+const subtitleMessage = computed(() => {
+  const state = subtitleState.value
+  if (!state) return ''
+  if (state.phase === 'failed') return '字幕加载失败。' + state.reason
+  if (state.phase === 'retrying') return '字幕加载中断。' + state.reason + '即将自动重试。'
+  const label = state.attempt ? `SUP 字幕重试中（第 ${state.attempt} 次）` : '正在加载 SUP 字幕'
+  return state.through != null ? label + ' · 已解析至 ' + clock(state.through) : label + '…'
+})
+const subtitleLoading = computed(() => subtitleState.value?.phase === 'loading')
+const showSubtitleNotice = computed(() => {
+  const state = subtitleState.value
+  if (!state) return false
+  return !subtitleLoading.value || state.through == null || state.through <= elapsed.value - offset.value
+})
+
 const { sharing, localInvite, shareUrl, copied, copyInput, copyLink } =
   useRoomInvite(props.room.id, message => { error.value = message })
 const { size: subtitleSize } = useSubtitleSize(player)
@@ -148,7 +167,7 @@ const canResume = computed(() => !waiting.value && connected.value && resumeAt.v
 const { supported: supportsPip, body: pipBody, opening: openingPip, open: openPip, close: closePip } = useDocumentPip(screen)
 const { volume, muted, showDanmaku, infoOpen, notice, setVolume, toggleMute, wheel, pictureDown, pictureClick, doubleClick, shortcut } =
   usePlayerControls({ player, playing, connected, duration, mediaError, toggle, seek, command,
-    track, showSubtitles, subtitleFailed, fullScreen, pipBody, controlsActivity })
+    track, showSubtitles, fullScreen, pipBody, controlsActivity })
 // In fullscreen the controls float over the picture and step aside while the
 // film plays undisturbed.
 const chatOpen = ref(false)
@@ -335,12 +354,14 @@ onBeforeUnmount(() => {
         <video :key="movie.id" ref="player" :volume.prop="volume / 100" :muted.prop="muted" :preservesPitch.prop="true" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
           @loadedmetadata="metadata" @canplay="canPlay" @timeupdate="updateElapsed" @waiting="report" @playing="report" @seeked="report"
           @ended="!quality.changing && !quality.returning && !quality.stopped && player?.ended && command('ended', duration)">
-          <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" :key="trackURL" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleFailed = true"/>
+          <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" :key="subtitleKey" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleError"/>
         </video>
-        <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" :key="trackURL" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100" @error="subtitleFailed = true"/>
+        <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" :key="subtitleKey" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100"
+          @error="subtitleError" @status="subtitleState = $event"/>
         <div v-if="mediaError" class="screen-message">
           {{ mediaError }}
-          <button v-if="streamSupported && connected && !quality.pending" type="button" class="stream-retry"
+          <button v-if="!quality.pending && !player?.src.startsWith('blob:')" type="button" class="stream-retry" @click="qualityControls.retryTransfer">重试播放</button>
+          <button v-if="quality.offerTranscode && streamSupported && connected && !quality.pending" type="button" class="stream-retry"
             @click="qualityOpen = true">选择 H.264 转码画质</button>
         </div>
         <button v-else type="button" class="screen-toggle" :disabled="!connected || !duration" @mousedown="pictureDown" @click="pictureClick" @dblclick="doubleClick"
@@ -349,6 +370,17 @@ onBeforeUnmount(() => {
             <Play :size="24" fill="currentColor"/><span v-if="blocked">加入同步播放</span>
           </span>
         </button>
+        <aside v-if="(showSubtitleNotice || quality.recovery) && !qualityOpen && !infoOpen"
+          class="load-notices" @pointerdown.stop @wheel.stop @click.stop @dblclick.stop>
+          <div v-if="quality.recovery" role="status">
+            <span>{{ quality.recovery }}正在重试视频分片。</span>
+            <button type="button" @click="qualityControls.retryTransfer">立即重试</button>
+          </div>
+          <div v-if="showSubtitleNotice" role="status" :class="{ loading: subtitleLoading }">
+            <span>{{ subtitleMessage }}</span>
+            <button v-if="!subtitleLoading" type="button" @click="subtitleVersion++">重试字幕</button>
+          </div>
+        </aside>
         <WatchPrompt v-if="waiting" :diagnostic="diagnostic" :ahead="observer.state.ahead" @details="openDiagnostic" :audience="audience" :username="username" :resume-at="resumeAt" @command="command"/>
         <output v-if="catchingUp && !notice" class="player-notice">正在等对方跟上进度…</output>
         <output v-else-if="playing && stalled && !notice && !streamWarning && !diagnostic" class="player-notice">{{ stalled.username === username ? '本机' : stalled.username }} 正在缓冲…</output>
@@ -456,13 +488,30 @@ onBeforeUnmount(() => {
         :active="!fullscreen || chatOpen" :overlay="fullscreen" @close="closeChat"/>
     </Teleport>
     <RoomSubtitles v-if="movie" v-model="showSubtitles" v-model:size="subtitleSize" :movie="movie" :connected="connected" :offset="offset"
-      :tracks="tracks" :selected-id="track?.id" :subtitle-failed="subtitleFailed" @clear-error="subtitleFailed = false" @command="command" @updated="emit('updated-movie', $event)"/>
+      :tracks="tracks" :selected-id="track?.id" :message="subtitleMessage" :loading="subtitleLoading"
+      @retry="subtitleVersion++" @command="command" @updated="emit('updated-movie', $event)"/>
     </aside>
   </div>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
 </template>
 
 <style scoped>
+.load-notices {
+  position: absolute; z-index: 4; top: 12px; right: 12px; max-width: min(370px, calc(100% - 24px));
+  display: grid; justify-items: end; gap: 6px; font-size: 13px; line-height: 1.5; pointer-events: none;
+}
+.load-notices > div {
+  display: flex; gap: 10px; align-items: center; color: #f7f1df; background: #15201ef5;
+  border-left: 3px solid #eac88b; padding: 8px 12px; box-shadow: 0 4px 24px #0005;
+}
+.load-notices button { pointer-events: auto; flex: none; border: none; padding: 3px 0; background: none; color: #eac88b; }
+.load-notices button:hover { text-decoration: underline; }
+.load-notices:has(~ .stream-warning) { top: auto; bottom: 66px; }
+@container (max-width: 810px) {
+  .load-notices:has(~ .diagnostic-toast) { top: auto; bottom: 66px; }
+}
+.load-notices .loading { border-color: var(--live); animation: reveal-loading 0s .65s backwards; }
+@keyframes reveal-loading { from { visibility: hidden; } to { visibility: visible; } }
 .diagnostic-toast {
   position: absolute; z-index: 3; top: 12px; left: 12px; width: min(395px, calc(100% - 24px));
   background: #15201ef5; color: #f7f1df; padding: 12px 16px; border-left: 3px solid #eac88b;

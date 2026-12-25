@@ -98,7 +98,7 @@ export function movieTransport(base, signal, onRoute, view) {
           parts.push(value)
           reset()
         }
-        if (received !== size) throw new Error('incomplete movie range')
+        if (received !== size) throw new DOMException('incomplete movie range', 'NetworkError')
         return new Blob(parts)
       })
     }

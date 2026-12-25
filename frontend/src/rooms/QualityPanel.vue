@@ -53,6 +53,10 @@ onMounted(() => {
         <span>{{ route }} · 连续可播 {{ clock(ahead) }}</span>
         <span>下载 {{ speedLabel(state.speed) }}</span>
       </div>
+      <div v-if="state.recovery" class="quality-message" role="status">
+        {{ state.recovery }}正在重试视频分片。
+        <button type="button" @click="controls.retryTransfer">立即重试</button>
+      </div>
       <p v-if="state.loading" role="status">正在检测片源和转码速度，首次检测需要一点时间…</p>
       <div v-else-if="source" class="quality-meta">
         <span>原画 {{ source }}</span>

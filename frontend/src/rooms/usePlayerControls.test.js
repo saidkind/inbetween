@@ -8,7 +8,7 @@ function controls(t) {
   const props = {
     player: ref({ currentTime: 4 }), playing: ref(false), connected: ref(true),
     duration: ref(33), mediaError: ref(''), track: ref({ id: 'sub' }),
-    showSubtitles: ref(true), subtitleFailed: ref(false), pipBody: ref(null),
+    showSubtitles: ref(true), pipBody: ref(null),
     toggle: () => calls.push('toggle'), fullScreen: () => calls.push('fullscreen'),
     seek: time => calls.push(['seek', time]), command: (...args) => calls.push(args), controlsActivity() {},
   }

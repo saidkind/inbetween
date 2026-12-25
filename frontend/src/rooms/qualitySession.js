@@ -1,3 +1,5 @@
+import { mediaProblem, transientRequest } from '../shared/mediaErrors.js'
+import { transferRetry } from './transferRetry.js'
 import { createPartTrace } from './diagnosis.js'
 import { apiFetch } from '../shared/session.js'
 import { bufferedRanges, bufferedAhead } from './playbackBuffer.js'
@@ -14,7 +16,13 @@ async function json(url, signal, method, data) {
   })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw Object.assign(new Error(body?.error || '无法读取画质设置。'), { status: response.status, videoFailure: response.headers.get('X-Video-Failure') })
+    // The manifest API uses 503 for a failed encoder. A proxy can also
+    // return 503 without an application error while the same run is fine.
+    const encoderFailed = url.includes('/manifest') && response.status === 503 && body?.error
+    throw Object.assign(new Error(body?.error || '无法读取画质设置。'), {
+      status: response.status, detail: body?.error,
+      videoFailure: response.headers.get('X-Video-Failure') || (encoderFailed ? 'encoder' : null),
+    })
   }
   if (response.status !== 204) return response.json()
 }
@@ -48,8 +56,9 @@ async function readPart(path, part, run, size, signal, timing) {
   try {
     const url = path + (range ? '/source' : part.seq ? '/segments/' + part.seq : '/init')
     const r = await apiFetch(url, { signal: AbortSignal.any([signal, controller.signal]), headers: range ? { Range: range } : {} })
-    if (r.status >= 400 && r.status < 500) throw Object.assign(new Error('播放会话已失效，请重试。'), { status: r.status })
-    if (r.status >= 500) throw Object.assign(new Error('服务器暂时无法提供视频分片，请稍后重试。'), { videoFailure: r.headers.get('X-Video-Failure') })
+    if (!r.ok) throw Object.assign(new Error('服务器无法提供视频分片。'), {
+      status: r.status, videoFailure: r.headers.get('X-Video-Failure'),
+    })
     if (range ? r.status !== 206 || r.headers.get('Content-Range') !== range.replace('=', ' ') + '/' + size :
       r.status !== 200 || r.headers.get('X-Playback-Run') !== run || r.headers.get('X-Playback-Seq') !== String(part.seq)) {
       throw new Error('分片来源或范围已改变。')
@@ -66,6 +75,7 @@ async function readPart(path, part, run, size, signal, timing) {
       if (received > part.size) throw new Error('分片超过预期长度。')
       chunks.push(value)
     }
+    if (received < part.size) throw new DOMException('incomplete movie range', 'NetworkError')
     const blob = new Blob(chunks)
     verifyPart(part, await blob.slice(0, 24).arrayBuffer(), received)
     return blob
@@ -105,16 +115,15 @@ export function qualitySession(video, base, info, request, hooks) {
   let long = hooks.long()
   let downloadedTo = request.position
   let initBlob, firstMs, encoder, acceleration, encoderSpeed, bytes = 0, seconds = 0
+  const recovery = transferRetry(signal, pump, hooks.recovery)
+  let renewing = false
   async function retryDownload(operation) {
     for (let i = 0; ; i++) {
       signal.throwIfAborted()
       try { return await operation() }
       catch (e) {
-        if (signal.aborted || i === 2 || (e.status >= 400 && e.status < 500)) throw e
-        if (active && globalThis.navigator?.onLine === false) {
-          // Preserve data already queued during a temporary network outage.
-          await until(globalThis, 'online', signal, 45000)
-        } else await sleep(350 * (i + 1))
+        if (signal.aborted || (active && transientRequest(e)) || i === 2 || (e.status >= 400 && e.status < 500)) throw e
+        await sleep(350 * (i + 1))
       }
     }
   }
@@ -157,8 +166,8 @@ export function qualitySession(video, base, info, request, hooks) {
   async function refresh() {
     const suffix = previous ? '?from=' + (previous.seq + 1) : ''
     const m = await retryDownload(() => json(path + '/manifest' + suffix, signal))
-    if (!m.run || !Number.isFinite(m.origin) || m.origin < 0 || !Array.isArray(m.segments) ||
-        (m.segments.length && (m.init?.seq !== 0 || !m.init.codecs || !m.init.size)) ||
+    if (!m?.run || !m.init || !Number.isFinite(m.origin) || m.origin < 0 || !Array.isArray(m.segments) ||
+        (m.segments.length && (m.init.seq !== 0 || !m.init.codecs || !m.init.size)) ||
         (previous && (m.run !== run || m.origin !== origin || m.init.codecs !== codecs))) throw new Error('转码来源已失效。')
     run = m.run
     hardware = m.hardware
@@ -214,9 +223,15 @@ export function qualitySession(video, base, info, request, hooks) {
     })
     await creating
     signal.throwIfAborted()
-    renew = setInterval(() => {
-      if (globalThis.navigator?.onLine === false) return
-      retryDownload(() => patch({ position: active ? video.currentTime : request.position })).catch(fail)
+    renew = setInterval(async () => {
+      if (renewing || globalThis.navigator?.onLine === false) return
+      renewing = true
+      try {
+        await retryDownload(() => patch({ position: active ? video.currentTime : request.position }))
+      } catch (err) {
+        // A lost heartbeat is not proof the lease expired. A 410 still ends it.
+        if (!active || !transientRequest(err)) fail(err)
+      } finally { renewing = false }
     }, 15000)
     if (controlled) {
       const deadline = performance.now() + 15000
@@ -303,7 +318,15 @@ export function qualitySession(video, base, info, request, hooks) {
           break
         }
         if (queuedBytes >= queueBytes || downloadedTo > now + (pausedFetch ? 8 : long ? 300 : 20)) break
-        if (!await download()) break
+        if (recovery.waiting) break
+        try {
+          const added = await download()
+          recovery.reset()
+          if (!added) break
+        } catch (err) {
+          if (recovery.schedule(err)) break
+          throw err
+        }
         report()
       }
     } catch (err) { fail(err) }
@@ -339,7 +362,7 @@ export function qualitySession(video, base, info, request, hooks) {
     signal.throwIfAborted()
     if (video.currentTime + .001 < Math.min(at, video.duration)) throw new Error('检测到进度回退，已中止切换。')
     active = true
-    video.addEventListener('error', () => fail(new Error('浏览器无法解码当前画质。')), { signal })
+    video.addEventListener('error', () => fail(new Error(mediaProblem(video.error?.code))), { signal })
     video.addEventListener('seeking', () => {
       if (!bufferedRanges(video.buffered).some(r => r.start <= video.currentTime && video.currentTime < r.end) &&
           video.currentTime < info.duration - .05) hooks.seek(video.currentTime)
@@ -349,7 +372,7 @@ export function qualitySession(video, base, info, request, hooks) {
     report()
     pump()
   }
-  return { prepare, mount, dispose, observe: trace.snapshot, get hardware() { return hardware },
+  return { prepare, mount, dispose, retryTransfer: recovery.retry, observe: trace.snapshot, get hardware() { return hardware },
     async limit(limit, revision) {
       await patch({ limit, revision })
       // A request already in flight can contain bytes sent at the old

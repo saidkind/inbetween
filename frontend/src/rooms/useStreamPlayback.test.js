@@ -12,9 +12,9 @@ function mockGlobal(t, key, value) {
   t.after(() => descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key])
 }
 
-function mountPlayback(t) {
+function mountPlayback(t, onMediaError = () => assert.fail('media error')) {
   const loads = [], statuses = []
-  let buffer, reason
+  let buffer, reason, recovery
   const video = Object.assign(new EventTarget(), {
     src: '', dataset: {}, currentTime: 0, buffered: { length: 0 },
     load() { loads.push(this.src) },
@@ -22,12 +22,13 @@ function mountPlayback(t) {
   })
   const playback = attachMoviePlayback(video, base, {
     onRoute() {}, onReload() {},
-    onMediaError() { assert.fail('media error') },
+    onMediaError, onRecovery(value) { recovery = value },
     onStreamStatus(status, message) { statuses.push(status); reason = message },
     onBufferChange(value) { buffer = value },
   })
   t.after(playback.dispose)
-  return { video, loads, statuses, setStreaming: playback.setStreaming,
+  return { video, loads, statuses, setStreaming: playback.setStreaming, retryTransfer: playback.retryTransfer,
+    get recovery() { return recovery },
     get buffer() { return buffer }, get reason() { return reason } }
 }
 
@@ -292,4 +293,82 @@ test('a seek during updateend cannot advance the new window or replay the old ap
   buffer.dispatchEvent(new Event('updateend'))
   await setImmediate()
   assert.deepEqual(appended, [0, ...Array.from({ length: 51 }, (_, i) => i + 60)])
+})
+
+test('active stream retains its source and queued fragments across repeated proxy failures', async t => {
+  const calls = [], appended = []
+  let full = true, failures = 0
+  const buffer = Object.assign(new EventTarget(), {
+    buffered: { length: 0 },
+    appendBuffer(data) {
+      if (data.byteLength > 1) {
+        const seq = new DataView(data).getUint32(20)
+        if (full && seq === 3) throw new DOMException('full', 'QuotaExceededError')
+        appended.push(seq)
+        this.buffered = { length: 1, start: () => 0, end: () => seq * 6 }
+      }
+      queueMicrotask(() => this.dispatchEvent(new Event('updateend')))
+    },
+  })
+  mockStream(t, buffer, index => {
+    calls.push(index)
+    if (index === 4 && failures++ < 4) {
+      if (failures === 2) throw Object.assign(new Error(), { status: 502 })
+      throw new TypeError('Failed to fetch')
+    }
+    return index
+  })
+  const playback = mountPlayback(t)
+  const { video, retryTransfer } = playback
+  playback.setStreaming(true)
+  await setImmediate()
+  assert.deepEqual(appended, [1, 2])
+  assert.deepEqual(playback.buffer.queued, [{ start: 12, end: 24 }])
+  retryTransfer()
+  await setImmediate()
+  assert.match(playback.recovery, /502/)
+  full = false
+  video.currentTime = 2
+  video.dispatchEvent(new Event('timeupdate'))
+  await setImmediate()
+  assert.deepEqual(appended, [1, 2, 3, 4])
+  for (let i = 0; i < 3; i++) {
+    retryTransfer()
+    retryTransfer() // Rapid clicks must not start a second transfer.
+    await setImmediate()
+  }
+  const all = Array.from({ length: 51 }, (_, i) => i)
+  assert.deepEqual(calls, [0, 1, 2, 3, 4, 4, 4, 4, ...all.slice(4)])
+  assert.deepEqual(appended, all.map(i => i + 1))
+  assert.equal(video.currentTime, 2)
+  assert.equal(video.src, 'blob:sample')
+  assert.deepEqual(playback.loads, [])
+  assert.deepEqual(playback.statuses, ['preparing', 'active'])
+  assert.equal(playback.recovery, '')
+})
+
+test('a native format error can be an HTTP failure and a late probe cannot override a new source', async t => {
+  const pending = Promise.withResolvers()
+  const messages = []
+  let probes = 0
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === base + '/direct') return new Response(null, { status: 204 })
+    assert.equal(options.method, 'HEAD')
+    return ++probes === 1 ? new Response(null, { status: 502 }) : pending.promise
+  })
+  const { video } = mountPlayback(t, (message, transcode) => messages.push({ message, transcode }))
+  await setImmediate()
+  video.error = { code: 4 }
+  video.dispatchEvent(new Event('error'))
+  await setImmediate()
+  assert.match(messages.at(-1).message, /502/)
+  assert(!messages.some(m => m.transcode || /编码/.test(m.message)))
+  video.error = { code: 4 }
+  video.dispatchEvent(new Event('error'))
+  video.error = { code: 3 }
+  video.dispatchEvent(new Event('error'))
+  pending.resolve(new Response(null, { status: 404 }))
+  await setImmediate()
+  assert.match(messages.at(-1).message, /解码/)
+  assert.equal(messages.at(-1).transcode, true)
 })
