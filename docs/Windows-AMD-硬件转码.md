@@ -4,6 +4,8 @@
 
 ## 准备
 
+从 GitHub 克隆源码的用户请按 [项目启动说明](../README.md#启动) 构建前端并初始化账号，把 FFmpeg 加入系统 `PATH`。在项目根目录运行 `go run . -check-transcode` 即可自检，运行 `go run .` 可启动服务。下文的 `.cmd` 脚本仅适用于已打包的 Windows 版本。
+
 1. 把 Windows x64 包解压到可写目录。保留 `inbetween.exe`、`frontend` 和三个 `.cmd` 文件的相对位置。
 2. 安装或更新 [AMD RX 6750 XT 显卡驱动](https://www.amd.com/en/support/downloads/drivers.html/graphics/radeon-rx/radeon-rx-6000-series/amd-radeon-rx-6750-xt.html)。
 3. 安装带 `h264_amf`、`libx264` 和 AAC 的 Windows 版 FFmpeg。可以从 [FFmpeg 下载页](https://ffmpeg.org/download.html) 进入 [Gyan 的 Windows 构建页](https://www.gyan.dev/ffmpeg/builds/)。解压后把 `bin` 目录放到下面的位置，或将它加入系统 `PATH`。压缩包中未附带 FFmpeg 和驱动。

@@ -1,7 +1,18 @@
 /data/
 /frontend/node_modules/
 /frontend/dist/
-/frontend/.env.local
 /inbetween
 /inbetween.exe
 .DS_Store
+
+# Local configuration, certificates, account data and playback reports
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.sqlite3
+*.sqlite3-*
+inbetween-playback*.json
