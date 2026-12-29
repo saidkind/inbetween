@@ -62,7 +62,28 @@ func (l library) streamInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	info, err := media.ReadStream(filepath.Join(dir, "video.mp4"))
+	audio, ok := m.requestedAudio(r)
+	if !ok {
+		httpx.Error(w, 400, "无效的音轨。")
+		return
+	}
+	var info media.StreamInfo
+	path := filepath.Join(dir, "video.mp4")
+	if audio > 0 {
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			httpx.Failure(w, openErr)
+			return
+		}
+		defer f.Close()
+		var view *media.AudioView
+		view, err = cachedAudio(f, audio)
+		if err == nil {
+			info = view.StreamInfo
+		}
+	} else {
+		info, err = media.ReadStream(path)
+	}
 	if err != nil {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "failed", "error": "影片没有可用的分片索引。"})
 		return

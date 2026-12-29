@@ -1,11 +1,13 @@
 <script setup>
 import { evidence, incidentTitle, reason, eventId } from './incidentLabels.js'
+import AudioPanel from './AudioPanel.vue'
+import { audioName } from './audioTrack.js'
 import QualityPanel from './QualityPanel.vue'
 import { qualityName } from './movieQuality.js'
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, reactive, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
-import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard, TriangleAlert, RotateCw, RotateCcw, Keyboard, Activity, Captions, X } from 'lucide-vue-next'
+import { AudioLines, MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard, TriangleAlert, RotateCw, RotateCcw, Keyboard, Activity, Captions, X } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
@@ -88,10 +90,10 @@ async function finishUpload() {
   if (selected) uploading.value = false
 }
 
-const { observer, quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+const { observer, quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, audioId, viewerNames,
   streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
   error, mediaError, mediaRoute, directOrigin, inspectDirect, command, canPlay, metadata, toggle, seek } = useRoomPlayback(base, movie, movieBase, {
-  initialSubtitleId: props.room.subtitleId, username: props.username,
+  initialAudioId: props.room.audioId, initialSubtitleId: props.room.subtitleId, username: props.username,
   onDeleted: () => emit('deleted'),
   onMovieChange(nextMovie) {
     if (picker.value) {
@@ -144,10 +146,24 @@ const screen = ref(null)
 const playerMode = ref('inline')
 const floating = computed(() => playerMode.value === 'floating')
 const fullscreen = computed(() => ['native', 'expanded'].includes(playerMode.value))
+const audioOpen = ref(false)
+const audioButton = ref(null)
+const selectedAudio = computed(() => movie.value?.audioTracks?.find(t => t.id === audioId.value))
+function closeAudio() {
+  audioOpen.value = false
+  audioButton.value?.focus({ preventScroll: true })
+}
+function chooseAudio(id) {
+  closeAudio()
+  if (audioId.value !== id) command('audio', id)
+}
+watch(audioId, (id, previous) => {
+  if (previous && selectedAudio.value) hint('房间音轨已切换至 ' + audioName(selectedAudio.value) + ' · ' + id)
+})
 const qualityOpen = ref(false)
 const watchOpen = ref(false)
 const diagnostic = computed(() => observer.state.notice)
-const showDiagnostic = computed(() => diagnostic.value && !recent.value && !waiting.value && !qualityOpen.value &&
+const showDiagnostic = computed(() => diagnostic.value && !recent.value && !waiting.value && !audioOpen.value && !qualityOpen.value &&
   !watchOpen.value && !infoOpen.value && !chatOpen.value && !mediaError.value &&
   ((!quality.issue && !streamWarning.value) || ['stall', 'offline', 'manual'].includes(diagnostic.value.kind)))
 const diagnosticFocus = ref('')
@@ -204,14 +220,14 @@ function closeRecent() {
   recent.value = null
 }
 watch([subtitleKey, showSubtitles, offset, player, pipBody, picker], closeRecent)
-watch([recentBlocked, qualityOpen, infoOpen, watchOpen, chatOpen], flags => {
+watch([recentBlocked, audioOpen, qualityOpen, infoOpen, watchOpen, chatOpen], flags => {
   if (flags.some(Boolean)) closeRecent()
 })
 
 function controlsActivity() {
   controlsIdle.value = false
   clearTimeout(idleTimer)
-  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value && !watchOpen.value && !qualityOpen.value && !recent.value) {
+  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value && !watchOpen.value && !audioOpen.value && !qualityOpen.value && !recent.value) {
     idleTimer = setTimeout(() => {
       controlsIdle.value = !controls.value?.querySelector(':focus-visible, .seek-preview')
     }, 3000)
@@ -222,12 +238,18 @@ function syncFullscreen() {
   else if (playerMode.value === 'native') playerMode.value = 'inline'
   controlsActivity()
 }
-watch([fullscreen, playing, blocked, chatOpen, infoOpen, watchOpen, qualityOpen, recent, mediaError], controlsActivity)
+watch([fullscreen, playing, blocked, chatOpen, infoOpen, watchOpen, qualityOpen, audioOpen, recent, mediaError], controlsActivity)
 
+watch(audioOpen, open => {
+  if (open) qualityOpen.value = watchOpen.value = chatOpen.value = infoOpen.value = false
+})
+watch([qualityOpen, watchOpen, chatOpen, infoOpen, recent, picker], flags => {
+  if (flags.some(Boolean)) audioOpen.value = false
+})
 watch(qualityOpen, open => {
   if (open) watchOpen.value = chatOpen.value = infoOpen.value = false
 })
-watch(movieBase, () => { qualityOpen.value = false })
+watch(movieBase, () => { audioOpen.value = qualityOpen.value = false })
 watch(watchOpen, open => {
   if (open) qualityOpen.value = false
   if (open) chatOpen.value = infoOpen.value = false
@@ -307,6 +329,7 @@ function keydown(e) {
   controlsActivity()
   if (e.key === 'Escape') {
     if (recent.value) closeRecent()
+    else if (audioOpen.value) closeAudio()
     else if (qualityOpen.value) qualityOpen.value = false
     else if (watchOpen.value) watchOpen.value = false
     else if (infoOpen.value) infoOpen.value = false
@@ -317,7 +340,7 @@ function keydown(e) {
     e.preventDefault()
     return
   }
-  if (!qualityOpen.value) shortcut(e)
+  if (!audioOpen.value && !qualityOpen.value) shortcut(e)
 }
 watch(pipBody, (body, _, cleanup) => {
   if (!body) return
@@ -384,7 +407,7 @@ onBeforeUnmount(() => {
           title="拖动调整大小，方向键微调" @pointerdown="startGesture($event, corner)" @keydown="resizeWithKey($event, corner)"></span>
       </template>
       <div class="screen-image" :class="{ 'switching-quality': quality.changing || quality.returning || quality.stopped }" @wheel="wheel"
-        @pointerdown="!$event.target.closest('.quality-panel') && (qualityOpen = false)">
+        @pointerdown="!$event.target.closest('.quality-panel, .audio-panel') && (audioOpen = qualityOpen = false)">
         <canvas class="quality-still" :key="movie.id + '-still'" aria-hidden="true"></canvas>
         <video :key="movie.id" ref="player" :volume.prop="volume / 100" :muted.prop="muted" :preservesPitch.prop="true" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
           @loadedmetadata="metadata" @canplay="canPlay" @timeupdate="updateElapsed" @waiting="report" @playing="report" @seeked="report"
@@ -456,7 +479,8 @@ onBeforeUnmount(() => {
           <p><kbd>C</kbd>字幕　<kbd>R</kbd>最近字幕</p>
           <p><kbd>D</kbd>弹幕　<kbd>I</kbd>播放信息</p>
         </section>
-        <QualityPanel v-if="qualityOpen" :position="elapsed" :state="quality" :controls="qualityControls" :supported="streamSupported" :streaming="streamEnabled"
+        <AudioPanel v-if="audioOpen" :tracks="movie.audioTracks" :selected="audioId" :connected="connected" @close="closeAudio" @select="chooseAudio"/>
+        <QualityPanel v-else-if="qualityOpen" :position="elapsed" :state="quality" :controls="qualityControls" :supported="streamSupported" :streaming="streamEnabled"
           :ahead="bufferedAhead(buffer.buffered, elapsed, duration)" :route="routeLabels[mediaRoute].label" @close="qualityOpen = false" @stream="toggleStream"/>
         <div v-else-if="quality.issue && !showDiagnostic" class="stream-warning">
           <TriangleAlert :size="20"/><div role="alert"><strong>画质设置未生效</strong><p>{{ quality.issue }}</p></div>
@@ -482,6 +506,11 @@ onBeforeUnmount(() => {
         <button :disabled="!connected || !duration || !!mediaError" @click="toggle" :aria-label="playLabel"><component :is="playing && !blocked ? Pause : Play" :size="19"/></button>
         <PlaybackTimeline :key="movieBase" :movie-base="movieBase" v-model="draftTime" :duration="duration" :elapsed="elapsed" :buffer="buffer"
           :disabled="!connected || !duration" @seek="seek"/>
+        <button v-if="movie.audioTracks?.length > 1" ref="audioButton" type="button" class="media-route audio-toggle" aria-label="切换房间音轨"
+          :aria-expanded="audioOpen" :aria-controls="audioOpen ? 'room-audio' : undefined" :disabled="!connected"
+          :title="'音轨 · 全员同步切换' + (selectedAudio ? ' · ' + audioName(selectedAudio) + ' ' + audioId : '')" @click="audioOpen = !audioOpen">
+          <AudioLines :size="16"/>音轨
+        </button>
         <button type="button" class="media-route quality-toggle" aria-label="画质与带宽" :aria-expanded="qualityOpen"
           :disabled="!connected" title="画质与带宽 · 仅本机" @click="qualityOpen = !qualityOpen">
           {{ quality.stopped ? '选择画质' : qualityName(quality.current) }}

@@ -18,6 +18,7 @@ type playback struct {
 	position     float64
 	updated      time.Time
 	offset       float64
+	audioID      int
 	subtitleID   string
 	offsets      map[string]float64
 	resume       bool
@@ -43,7 +44,7 @@ func (p *playback) rememberOffset(id string) {
 	p.offsets[id] = p.offset
 }
 
-func restorePlayback(m movie, position float64, subtitleID, offsets string) (playback, error) {
+func restorePlayback(m movie, position float64, subtitleID, offsets string, audio int) (playback, error) {
 	p := playback{position: position, resume: position > 0, subtitleID: subtitleID}
 	if err := json.Unmarshal([]byte(offsets), &p.offsets); err != nil {
 		return playback{}, err
@@ -53,6 +54,9 @@ func restorePlayback(m movie, position float64, subtitleID, offsets string) (pla
 		if len(m.Tracks) > 0 {
 			p.subtitleID = m.Tracks[0].ID
 		}
+	}
+	if audio > 0 && audio <= len(m.AudioTracks) {
+		p.audioID = audio
 	}
 	p.offset = p.offsets[p.subtitleID]
 	return p, nil
@@ -72,11 +76,11 @@ func (rm *room) savePlayback(db playbackWriter, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`INSERT INTO room_playback(room_id,movie_id,position,subtitle_id,offsets)
-		SELECT id,movie_id,?,?,? FROM screening_rooms WHERE id=? AND movie_id=?
+	_, err = db.Exec(`INSERT INTO room_playback(room_id,movie_id,position,subtitle_id,offsets,audio_id)
+		SELECT id,movie_id,?,?,?,? FROM screening_rooms WHERE id=? AND movie_id=?
 		ON CONFLICT(room_id,movie_id) DO UPDATE SET
-			position=excluded.position, subtitle_id=excluded.subtitle_id, offsets=excluded.offsets`,
-		rm.positionAt(now), rm.selectedSubtitle().ID, string(offsets), rm.id, rm.movie.ID)
+			position=excluded.position, subtitle_id=excluded.subtitle_id, offsets=excluded.offsets,audio_id=excluded.audio_id`,
+		rm.positionAt(now), rm.selectedSubtitle().ID, string(offsets), rm.selectedAudio(), rm.id, rm.movie.ID)
 	return err
 }
 
@@ -108,14 +112,15 @@ func (s *screenings) switchMovie(rm *room, m movie) error {
 		return err
 	}
 	var pos float64
+	var audio int
 	var track, offsets string
-	err = tx.QueryRow("SELECT position,subtitle_id,offsets FROM room_playback WHERE room_id=? AND movie_id=?", rm.id, m.ID).Scan(&pos, &track, &offsets)
+	err = tx.QueryRow("SELECT position,subtitle_id,offsets,audio_id FROM room_playback WHERE room_id=? AND movie_id=?", rm.id, m.ID).Scan(&pos, &track, &offsets, &audio)
 	if errors.Is(err, sql.ErrNoRows) {
 		offsets = "{}"
 	} else if err != nil {
 		return err
 	}
-	p, err := restorePlayback(m, pos, track, offsets)
+	p, err := restorePlayback(m, pos, track, offsets, audio)
 	if err != nil {
 		return err
 	}

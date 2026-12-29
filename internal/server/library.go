@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"inbetween/internal/media"
 	"inbetween/shared/formats"
 )
 
@@ -35,9 +36,10 @@ type movie struct {
 	Duplicate  string      `json:"duplicateOf,omitempty"`
 
 	subtitleInfo
-	Tracks    []subtitleTrack `json:"subtitleTracks,omitempty"`
-	ID        string          `json:"id"`
-	VideoName string          `json:"videoName"`
+	AudioTracks []media.AudioTrack `json:"audioTracks,omitempty"`
+	Tracks      []subtitleTrack    `json:"subtitleTracks,omitempty"`
+	ID          string             `json:"id"`
+	VideoName   string             `json:"videoName"`
 	// Jobs saved before this option was introduced always produced H.264.
 	KeepHEVC bool   `json:"keepHEVC,omitempty"`
 	Status   string `json:"status,omitempty"`

@@ -14,16 +14,18 @@ import (
 // Each encoding attempt owns its own sample window. A software retry must
 // never inherit the speed or output size of a failed GPU process.
 type Progress struct {
-	Stage     string  `json:"stage"`
-	Attempt   int     `json:"attempt,omitempty"`
-	Encoder   string  `json:"encoder,omitempty"`
-	Codec     string  `json:"codec,omitempty"`
-	Duration  float64 `json:"durationSec,omitempty"`
-	Processed float64 `json:"processedSec,omitempty"`
-	Speed     float64 `json:"speed,omitempty"`
-	Percent   *int    `json:"progress,omitempty"`
-	ETA       *int    `json:"etaSec,omitempty"`
-	Bytes     int64   `json:"outputBytes,omitempty"`
+	Acceleration string  `json:"acceleration,omitempty"`
+	FPS          float64 `json:"fps,omitempty"`
+	Stage        string  `json:"stage"`
+	Attempt      int     `json:"attempt,omitempty"`
+	Encoder      string  `json:"encoder,omitempty"`
+	Codec        string  `json:"codec,omitempty"`
+	Duration     float64 `json:"durationSec,omitempty"`
+	Processed    float64 `json:"processedSec,omitempty"`
+	Speed        float64 `json:"speed,omitempty"`
+	Percent      *int    `json:"progress,omitempty"`
+	ETA          *int    `json:"etaSec,omitempty"`
+	Bytes        int64   `json:"outputBytes,omitempty"`
 }
 
 var ErrOutput = errors.New("影片写入失败，请检查磁盘空间和写入权限。")
@@ -55,6 +57,10 @@ func (p *progressWriter) Write(data []byte) (int, error) {
 			continue
 		}
 		switch key {
+		case "fps":
+			if fps, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && fps > 0 && fps < 1e6 {
+				p.info.FPS = fps
+			}
 		case "out_time_us":
 			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 {
 				p.info.Processed = max(p.info.Processed, float64(n)/1e6)

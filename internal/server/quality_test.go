@@ -55,6 +55,9 @@ func TestPlaybackSessionRangeAndOwnership(t *testing.T) {
 	play.Profile = "custom"
 	checkResponse(t, req("POST", base, play, cookie, nil), 422)
 	play.Profile = "original"
+	play.Audio = 2
+	checkResponse(t, req("POST", base, play, cookie, nil), 409)
+	play.Audio = 0
 	created := req("POST", base, play, cookie, nil)
 	checkResponse(t, created, 201)
 	duplicate := req("POST", base, play, cookie, nil)

@@ -36,6 +36,7 @@ type qualityPool struct {
 }
 
 type mediaSession struct {
+	audio                                                int
 	sid, movie, room, user, connection, version, request string
 	quality                                              media.Quality
 	job                                                  *encodeJob
@@ -49,12 +50,22 @@ type mediaSession struct {
 }
 
 type cacheEntry struct {
+	views map[int]*media.AudioView
 	media.Fragment
 	path    string
 	used    time.Time
 	ready   time.Time
 	encoded time.Duration
 }
+
+func (e *cacheEntry) selected(audio int) media.Fragment {
+	f := e.Fragment
+	if v := e.views[audio]; v != nil {
+		f.Size = int(v.Size)
+	}
+	return f
+}
+
 type encodeJob struct {
 	id, movie, version       string
 	transcoder               media.Transcoder
@@ -336,6 +347,17 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 		var busy time.Duration
 		last := time.Now()
 		publish := func(f media.Fragment, data []byte) error {
+			var views map[int]*media.AudioView
+			if info.AudioCount > 1 {
+				views = make(map[int]*media.AudioView, info.AudioCount)
+				for id := 1; id <= info.AudioCount; id++ {
+					view, err := media.AudioPart(data, f.Seq, id)
+					if err != nil {
+						return err
+					}
+					views[id] = view
+				}
+			}
 			elapsed := time.Since(last)
 			busy += elapsed
 			defer func() { last = time.Now() }()
@@ -400,7 +422,7 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 				sample.elapsed = elapsed.Seconds()
 			}
 			// Readers only access the file via this map, after a complete write.
-			j.parts[f.Seq] = &cacheEntry{Fragment: f, path: filename, used: time.Now(), ready: time.Now(), encoded: elapsed}
+			j.parts[f.Seq] = &cacheEntry{views: views, Fragment: f, path: filename, used: time.Now(), ready: time.Now(), encoded: elapsed}
 			j.last = f.Seq
 			j.produced = max(j.produced, f.End)
 			return nil

@@ -31,7 +31,7 @@ func (c conversion) done() bool   { return c.Stage == movieReady || c.Stage == m
 func (c conversion) view(user auth.User) conversion {
 	c.CanRetry = c.paused() && (user.Role == "admin" || user.Role == "manager" || user.ID == c.owner && c.owner != 0)
 	if time.Since(c.UpdatedAt) > 5*time.Second {
-		c.Speed = 0
+		c.Speed, c.FPS = 0, 0
 		c.ETA = nil
 	}
 	return c
@@ -168,7 +168,7 @@ func (l library) convert(dir string, m movie, booking *reservation) {
 		}
 		defer booking.release()
 		if err == nil {
-			err = l.prepare(dir, m, task, booking)
+			err = l.prepare(dir, &m, task, booking)
 		}
 		if err != nil {
 			log.Printf("conversion of %s: %v", m.ID, err)
@@ -196,6 +196,7 @@ func (l library) convert(dir string, m movie, booking *reservation) {
 		status, reason := movieReady, ""
 		if err == nil {
 			current.Status, current.Error, current.Stream, current.StreamError = movieReady, "", streamIndexed, ""
+			current.AudioTracks = m.AudioTracks
 			current.Stage = ""
 			if writeErr := writeMovie(dir, current); writeErr != nil {
 				err = media.ErrOutput
@@ -232,7 +233,7 @@ func (l library) convert(dir string, m movie, booking *reservation) {
 		if s != nil {
 			s.mu.Lock()
 			task.Stage, task.Reason, task.UpdatedAt = status, reason, time.Now()
-			task.Speed, task.ETA, task.Percent = 0, nil, nil
+			task.Speed, task.FPS, task.ETA, task.Percent = 0, 0, nil, nil
 			complete := task.done()
 			s.mu.Unlock()
 			if complete {
@@ -249,12 +250,14 @@ func (l library) convert(dir string, m movie, booking *reservation) {
 	}()
 }
 
-func (l library) prepare(dir string, m movie, task *conversion, booking *reservation) error {
+func (l library) prepare(dir string, m *movie, task *conversion, booking *reservation) error {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	s := l.storage
 	if s == nil {
-		return media.PrepareVideo(ctx, dir, m.VideoName, m.KeepHEVC)
+		var err error
+		m.AudioTracks, err = media.ImportVideo(ctx, dir, m.VideoName, m.KeepHEVC, func(media.Progress) {})
+		return err
 	}
 	output := filepath.Join(dir, "video.mp4")
 	report := func(p media.Progress) {
@@ -263,7 +266,14 @@ func (l library) prepare(dir string, m movie, task *conversion, booking *reserva
 		task.Progress = p
 		task.UpdatedAt = time.Now()
 		if p.Attempt > m.Attempt+1 {
-			task.Reason = "硬件编码失败，已改用软件重新处理。"
+			switch {
+			case p.Encoder == "libx264":
+				task.Reason = "硬件编码失败，已改用软件重新处理。"
+			case p.Acceleration != "":
+				task.Reason = "已更换 GPU 加速方式重新处理。"
+			default:
+				task.Reason = "GPU 解码或格式转换失败，已改用软件解码，继续硬件编码。"
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -288,7 +298,7 @@ func (l library) prepare(dir string, m movie, task *conversion, booking *reserva
 					written = st.Size()
 				}
 				target := m.SourceSize
-				if p.Stage == "transcoding" && p.Processed > 2 && p.Duration > 0 && written > 0 {
+				if (p.Stage == "transcoding" || p.Stage == "remuxing") && p.Processed > 2 && p.Duration > 0 && written > 0 {
 					estimate := float64(written) * p.Duration / p.Processed
 					target = int64(math.Min(estimate*1.05, 1<<50))
 				}
@@ -302,7 +312,8 @@ func (l library) prepare(dir string, m movie, task *conversion, booking *reserva
 			}
 		}
 	}()
-	err := media.PrepareVideoWithProgress(ctx, dir, m.VideoName, m.KeepHEVC, report)
+	var err error
+	m.AudioTracks, err = media.ImportVideo(ctx, dir, m.VideoName, m.KeepHEVC, report)
 	close(finished)
 	<-stopped
 	if cause := context.Cause(ctx); cause != nil {

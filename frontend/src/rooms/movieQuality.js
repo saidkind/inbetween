@@ -48,6 +48,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
   Object.assign(state, qualityDefaults())
   const store = preference(hooks.username, base)
   const saved = store.read()
+  let audioId = hooks.audioId || 0
   state.remember = !!saved
   if (saved) state.limit = saved.limit
   const lifetime = new AbortController()
@@ -123,7 +124,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
     state.hardware = false
     state.stats = state.speed = null
     hooks.onReload()
-    active = attachMoviePlayback(video, base, { ...hooks, onRecovery: message => { state.recovery = message } })
+    active = attachMoviePlayback(video, base, { ...hooks, audioId, onRecovery: message => { state.recovery = message } })
     if (long) active.setStreaming(true)
     else hooks.onStreamStatus('off')
   }
@@ -227,7 +228,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
       if (!info) throw new Error(state.issue || '无法读取画质设置。')
       if (!option || !globalThis.MediaSource?.isTypeSupported) throw new Error('该档位暂不可用，请重新选择画质。')
       const position = () => Math.min(info.duration, hooks.position())
-      const params = { room: hooks.room, connection, version: info.version, profile: id, limit, position: seekTo ?? position(),
+      const params = { audioId, room: hooks.room, connection, version: info.version, profile: id, limit, position: seekTo ?? position(),
         revision: ++revision, request: connection + '-' + revision }
       session = candidate = qualitySession(video, base, info, params, {
         position, long: () => long, buffer: hooks.onBufferChange,
@@ -295,10 +296,23 @@ export function attachQualityPlayer(video, base, state, hooks) {
       }
     }
   }
-  function connect(next) {
-    if (!next || connection === next) return
+  function connect(next, track = audioId) {
+    if (!next || (connection === next && track === audioId)) return
     const reconnect = !!connection
     connection = next
+    if (track !== audioId) {
+      // Replace the source on the shared room clock, preserving this viewer's
+      // quality and cap. A failed switch must never resume the previous audio.
+      audioId = track
+      const nextSource = selected || (state.stopped && retry) || (!active && saved) || { id: state.current.id, limit: state.limit }
+      hooks.freeze(lastFrame)
+      video.pause()
+      state.returning = false
+      state.changing = true
+      lastFrame = 0
+      change(nextSource.id, nextSource.limit, hooks.position())
+      return
+    }
     if (reconnect && (controlled || selected || interrupted)) {
       const nextRequest = selected || (state.stopped && retry) || { id: state.current.id, limit: state.limit }
       change(nextRequest.id, nextRequest.limit, hooks.position())

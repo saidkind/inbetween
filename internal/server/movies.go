@@ -246,7 +246,8 @@ func (l library) media(w http.ResponseWriter, r *http.Request) {
 	case "video":
 		// The picture appears only after the background conversion, and saying so
 		// beats a bare 404 while the upload is still being prepared.
-		if m, err := readMovie(dir); err == nil && !m.playable() {
+		m, readErr := readMovie(dir)
+		if readErr == nil && !m.playable() {
 			if m.Status == movieFailed {
 				httpx.Error(w, http.StatusConflict, "这部影片处理失败："+m.Error)
 				return
@@ -256,6 +257,28 @@ func (l library) media(w http.ResponseWriter, r *http.Request) {
 		}
 		if l.traffic != nil {
 			w = l.traffic.wrap(w, r, false, "")
+		}
+		audio, ok := m.requestedAudio(r)
+		if !ok {
+			httpx.Error(w, 400, "无效的音轨。")
+			return
+		}
+		if audio > 0 {
+			f, err := os.Open(filepath.Join(dir, "video.mp4"))
+			if err != nil {
+				httpx.Failure(w, err)
+				return
+			}
+			defer f.Close()
+			view, err := cachedAudio(f, audio)
+			if err != nil {
+				httpx.Failure(w, err)
+				return
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			http.ServeContent(streamWriter{w, r.Context()}, r, "video.mp4", time.Time{}, view.Reader(f))
+			return
 		}
 		file, mime = "video.mp4", "video/mp4"
 		if _, err := os.Stat(filepath.Join(dir, file)); errors.Is(err, os.ErrNotExist) {

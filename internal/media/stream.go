@@ -49,6 +49,13 @@ func ReadStream(path string) (StreamInfo, error) {
 		return StreamInfo{}, err
 	}
 	defer f.Close()
+	return readStream(f)
+}
+
+func readStream(f *os.File) (StreamInfo, error) {
+	if _, err := f.Seek(0, 0); err != nil {
+		return StreamInfo{}, err
+	}
 	stat, err := f.Stat()
 	if err != nil {
 		return StreamInfo{}, err

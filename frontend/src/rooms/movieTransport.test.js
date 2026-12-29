@@ -8,6 +8,16 @@ const grant = { origin, ticket: 'test-lease', expires: Date.now() / 1000 + 3600 
 const partial = (range, data) => new Response(data, { status: 206, headers: { 'Content-Range': 'bytes ' + range + '/900' } })
 const probe = () => partial('0-0', Uint8Array.of(0))
 
+test('direct and relayed requests both use the room audio track', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async url => url.endsWith('/direct') ? Response.json(grant) : probe())
+  const transport = movieTransport(base, new AbortController().signal, () => {}, 'test', 3)
+  await transport.connect()
+  assert.match(fetch.mock.calls[1].arguments[0], /&audio=3$/)
+  assert.equal(transport.videoURL(), origin + base + '/video?ticket=test-lease&view=test&audio=3')
+  transport.relay()
+  assert.equal(transport.videoURL(), base + '/video?view=test&audio=3')
+})
+
 test('a stalled fragment body is retried on the room origin and later fragments stay there', async t => {
   const signal = new AbortController().signal
   const routes = [], requests = []

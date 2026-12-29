@@ -40,8 +40,8 @@ export function updateBuffer(buffer, operation, signal) {
 }
 
 // Native playback and MediaSource use the same indexed MP4.
-export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange, onReload, trace, onRecovery) {
-  const url = movieBase + '/stream'
+export function attachStream(video, movieBase, onStatus, fetchFragment, onBufferChange, onReload, trace, onRecovery, audioId) {
+  const url = movieBase + '/stream' + (audioId ? '?audio=' + audioId : '')
   const controller = new AbortController()
   const { signal } = controller
   let timer, objectUrl, source, buffer

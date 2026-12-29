@@ -59,6 +59,7 @@ type snapshot struct {
 	Hold       float64   `json:"hold,omitempty"`
 	Watch      watchView `json:"watch"`
 	Connection string    `json:"connection,omitempty"`
+	AudioID    int       `json:"audioId,omitempty"`
 	SubtitleID string    `json:"subtitleId"`
 	Movie      *movie    `json:"movie"`
 	subtitleInfo
@@ -89,8 +90,18 @@ func (rm *room) state(now time.Time) snapshot {
 	if rm.playing {
 		hold = max(0, rm.updated.Sub(now).Seconds())
 	}
-	return snapshot{Hold: hold, Movie: rm.currentMovie(), SubtitleID: track.ID, subtitleInfo: subtitleInfo{SubtitleName: track.Name, SubtitleKind: track.Kind}, Playing: rm.playing, Position: position,
+	return snapshot{AudioID: rm.selectedAudio(), Hold: hold, Movie: rm.currentMovie(), SubtitleID: track.ID, subtitleInfo: subtitleInfo{SubtitleName: track.Name, SubtitleKind: track.Kind}, Playing: rm.playing, Position: position,
 		Offset: rm.offset, Revision: rm.revision, SeekRevision: rm.seekRevision, Resume: rm.resume, roomPresence: rm.presence()}
+}
+
+func (rm *room) selectedAudio() int {
+	if len(rm.movie.AudioTracks) < 2 {
+		return 0
+	}
+	if rm.audioID > 0 && rm.audioID <= len(rm.movie.AudioTracks) {
+		return rm.audioID
+	}
+	return 1
 }
 
 func (rm *room) selectedSubtitle() subtitleTrack {
@@ -113,6 +124,7 @@ func (rm *room) notify() {
 }
 
 type command struct {
+	AudioID    int      `json:"audioId"`
 	Round      uint64   `json:"round,omitempty"`
 	Connection string   `json:"connection,omitempty"`
 	SubtitleID string   `json:"subtitleId"`
@@ -164,6 +176,14 @@ func (rm *room) apply(cmd command, now time.Time) error {
 		if cmd.Action == "offset" || cmd.Action == "shift" {
 			rm.rememberOffset(state.SubtitleID)
 		}
+	case "audio":
+		if cmd.AudioID < 1 || cmd.AudioID > len(rm.movie.AudioTracks) || len(rm.movie.AudioTracks) < 2 {
+			return httpx.InputError("这部影片没有所选的音轨。")
+		}
+		if cmd.AudioID == state.AudioID {
+			return nil
+		}
+		rm.audioID = cmd.AudioID
 	case "subtitle":
 		if _, ok := rm.movie.track(cmd.SubtitleID); !ok {
 			return httpx.InputError("这部影片没有这份字幕。")

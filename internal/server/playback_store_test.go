@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"inbetween/internal/media"
 )
 
 func TestRoomPlaybackSurvivesSwitchAndRestart(t *testing.T) {
@@ -23,7 +25,7 @@ func TestRoomPlaybackSurvivesSwitchAndRestart(t *testing.T) {
 		if err := os.Mkdir(path, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeMovie(path, movie{ID: id, VideoName: "movie.mp4", Tracks: []subtitleTrack{
+		if err := writeMovie(path, movie{ID: id, VideoName: "movie.mp4", AudioTracks: []media.AudioTrack{{ID: 1}, {ID: 2}}, Tracks: []subtitleTrack{
 			{ID: "original", Kind: "vtt"}, {ID: otherTrack, Kind: "ass"},
 		}}); err != nil {
 			t.Fatal(err)
@@ -74,6 +76,13 @@ func TestRoomPlaybackSurvivesSwitchAndRestart(t *testing.T) {
 	choose(second, first)
 	control(first, "seek", 123.25)
 	control(first, "offset", -1.5)
+	before := s.rooms[first].state(time.Now())
+	call(s.control, first, command{MovieID: first, Action: "audio", AudioID: 3}, 400)
+	call(s.control, first, command{MovieID: first, Action: "audio", AudioID: 2}, 204)
+	call(s.control, first, command{MovieID: first, Action: "audio", AudioID: 2}, 204)
+	if after := s.rooms[first].state(time.Now()); after.AudioID != 2 || after.Revision != before.Revision+1 || after.SeekRevision != before.SeekRevision || after.Position != before.Position {
+		t.Fatal(after)
+	}
 	subtitle(otherTrack)
 	check(first, 123.25, 0, otherTrack, false)
 	control(first, "shift", 0.5)
@@ -82,6 +91,9 @@ func TestRoomPlaybackSurvivesSwitchAndRestart(t *testing.T) {
 	s = open()
 	check(first, 123.25, 0.5, otherTrack, true)
 	check(second, 50, 2, "original", true)
+	if s.rooms[first].selectedAudio() != 2 || s.rooms[second].selectedAudio() != 1 {
+		t.Fatal("room audio lost on restart or leaked across rooms")
+	}
 	subtitle("original")
 	check(first, 123.25, -1.5, "original", true)
 
@@ -100,6 +112,9 @@ func TestRoomPlaybackSurvivesSwitchAndRestart(t *testing.T) {
 		t.Fatalf("film switch lost running time: %v", saved)
 	}
 	check(first, saved, -1.5, "original", true)
+	if s.rooms[first].selectedAudio() != 2 {
+		t.Fatal("movie switch lost audio")
+	}
 	subtitle(otherTrack)
 	check(first, saved, 0.5, otherTrack, true)
 	control(first, "restart", 0)

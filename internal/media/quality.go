@@ -34,6 +34,7 @@ type QualityInfo struct {
 	Reason       string    `json:"reason,omitempty"`
 	Audio        bool      `json:"audio"`
 	Transcoder   `json:"-"`
+	AudioCount   int    `json:"-"`
 	AudioBitrate int    `json:"-"`
 	SourceCodec  string `json:"sourceCodec"`
 	BitDepth     int    `json:"bitDepth"`
@@ -123,15 +124,20 @@ func InspectQuality(ctx context.Context, path, version string) (QualityInfo, err
 			incompatibleDV = true
 		}
 	}
+	bps := int(float64(index.Size) * 8 / info.Duration)
 	for _, s := range meta.Streams {
 		if s.Type == "audio" {
+			info.AudioCount++
 			info.Audio = true
 			if s.Codec == "aac" && s.Channels <= 2 {
-				info.AudioBitrate, _ = strconv.Atoi(s.BPS)
+				rate, _ := strconv.Atoi(s.BPS)
+				if info.AudioCount > 1 {
+					bps -= rate
+				}
+				info.AudioBitrate = max(info.AudioBitrate, rate)
 			}
 		}
 	}
-	bps := int(float64(index.Size) * 8 / info.Duration)
 	info.Options = profiles(v.Width, v.Height, bps, v.SAR, v.Codec == "hevc")
 	if len(info.Options) > 1 && info.Options[1].Bitrate > bps*9/10 {
 		info.Note = "0.8 Mbps 供不支持 H.265 的浏览器播放，流量可能高于原画。"
@@ -268,7 +274,7 @@ func streamArgs(path string, info QualityInfo, q Quality, start, limit float64) 
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "file"}
 	input, filter, hardwareFrames := info.filters(q)
 	args = append(args, input...)
-	args = append(args, "-ss", strconv.FormatFloat(start, 'f', 6, 64), "-f", "mov", "-i", path, "-ss", "0", "-map", "0:v:0", "-map", "0:a:0?", "-map_chapters", "-1", "-map_metadata", "-1", "-sn", "-dn")
+	args = append(args, "-ss", strconv.FormatFloat(start, 'f', 6, 64), "-f", "mov", "-i", path, "-ss", "0", "-map", "0:v:0", "-map", "0:a?", "-map_chapters", "-1", "-map_metadata", "-1", "-sn", "-dn")
 	if limit > 0 && start+limit < info.Duration {
 		args = append(args, "-t", strconv.FormatFloat(limit, 'f', 6, 64))
 	}

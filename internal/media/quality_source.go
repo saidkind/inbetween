@@ -44,6 +44,13 @@ func (info QualityInfo) sdrFilter(size string) string {
 	return f + ",format=yuv420p,sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL,sidedata=delete:DYNAMIC_HDR_PLUS"
 }
 
+func amdInput(accel string) []string {
+	if accel == "amf" {
+		return []string{"-hwaccel", "amf", "-hwaccel_output_format", "amf"}
+	}
+	return []string{"-init_hw_device", "d3d11va=amd:,vendor_id=0x1002", "-hwaccel", "d3d11va", "-hwaccel_device", "amd", "-hwaccel_output_format", "d3d11"}
+}
+
 func (info QualityInfo) filters(q Quality) ([]string, string, bool) {
 	size := fmt.Sprintf("%d:%d", q.Width, q.Height)
 	pixels := "nv12"
@@ -61,14 +68,14 @@ func (info QualityInfo) filters(q Quality) ([]string, string, bool) {
 	case "h264_amf":
 		switch info.Acceleration {
 		case "d3d11", "d3d11-cpu":
-			input = []string{"-init_hw_device", "d3d11va=amd:,vendor_id=0x1002", "-hwaccel", "d3d11va", "-hwaccel_device", "amd", "-hwaccel_output_format", "d3d11"}
+			input = amdInput(info.Acceleration)
 			if info.Acceleration == "d3d11" {
 				gpu = "scale_d3d11=" + size
 			} else {
 				download = "hwdownload,format=" + pixels + ","
 			}
 		case "amf":
-			input = []string{"-hwaccel", "amf", "-hwaccel_output_format", "amf"}
+			input = amdInput(info.Acceleration)
 			gpu = "vpp_amf=" + size
 		}
 	}

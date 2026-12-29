@@ -103,6 +103,7 @@ func (w limitedResponse) Write(data []byte) (int, error) {
 }
 
 type playbackRequest struct {
+	Audio      int     `json:"audioId,omitempty"`
 	Room       string  `json:"room"`
 	Connection string  `json:"connection"`
 	Profile    string  `json:"profile"`
@@ -244,6 +245,10 @@ func (s *screenings) createPlayback(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, "房间连接已更新，请重试。")
 		return
 	}
+	if req.Audio != rm.selectedAudio() {
+		httpx.Error(w, 409, "房间音轨已更新，请重试。")
+		return
+	}
 	p := s.pool
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -281,7 +286,7 @@ func (s *screenings) createPlayback(w http.ResponseWriter, r *http.Request) {
 	budget.set(req.Limit, req.Revision)
 	ctx, cancel := context.WithCancel(context.Background())
 	session := &mediaSession{
-		sid: mediaID(), movie: id, room: req.Room, connection: req.Connection, user: name,
+		audio: req.Audio, sid: mediaID(), movie: id, room: req.Room, connection: req.Connection, user: name,
 		version: info.Version, quality: q, job: job, budget: budget, position: req.Position,
 		request: req.Request, ctx: ctx, cancel: cancel, expire: time.Now().Add(leaseTime),
 		reused: job != nil && job.last > 0,
@@ -386,12 +391,12 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := from; i <= j.last && len(parts) < 12; i++ {
 			if part := j.parts[i]; part != nil && (r.URL.Query().Has("from") || part.End > sess.position-.25) {
-				parts = append(parts, part.Fragment)
+				parts = append(parts, part.selected(sess.audio))
 			}
 		}
 		var init media.Fragment
 		if j.parts[0] != nil {
-			init = j.parts[0].Fragment
+			init = j.parts[0].selected(sess.audio)
 		}
 		done := j.done && (j.last < from || len(parts) == 0)
 		if len(parts) > 0 {
@@ -408,6 +413,7 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var file *os.File
+	var view *media.AudioView
 	var err error
 	if j == nil && action == "source" {
 		if r.Header.Get("Range") == "" {
@@ -436,6 +442,7 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		j.advance(part.End)
 		w.Header().Set("X-Video-Encode-Ms", strconv.FormatInt(part.encoded.Milliseconds(), 10))
 		w.Header().Set("X-Video-Ready-Ms", strconv.FormatInt(time.Since(part.ready).Milliseconds(), 10))
+		view = part.views[sess.audio]
 		file, err = os.Open(part.path)
 		if err != nil {
 			w.Header().Set("X-Video-Failure", "cache")
@@ -453,6 +460,17 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if j == nil && sess.audio > 0 {
+		view, err = cachedAudio(file, sess.audio)
+		if err != nil {
+			httpx.Failure(w, err)
+			return
+		}
+	}
+	var content io.ReadSeeker = file
+	if view != nil {
+		content = view.Reader(file)
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stop := context.AfterFunc(sess.ctx, cancel)
@@ -462,5 +480,5 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 	if s.traffic != nil {
 		w = s.traffic.wrap(w, r, false, sess.connection)
 	}
-	http.ServeContent(limitedResponse{w, ctx, sess}, r, "video.mp4", time.Time{}, file)
+	http.ServeContent(limitedResponse{w, ctx, sess}, r, "video.mp4", time.Time{}, content)
 }

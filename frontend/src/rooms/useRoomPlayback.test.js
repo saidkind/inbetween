@@ -40,6 +40,23 @@ function mountRoom(t) {
   return { room, video, events, receive }
 }
 
+test('audio selection waits for the room decision and ignores stale updates', async t => {
+  const { room, receive } = mountRoom(t)
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url, JSON.parse(options.body)])
+    return new Response(null, { status: 204 })
+  })
+  receive(100, 120, 2, false, { audioId: 1, connection: 'member', seekRevision: 1 })
+  await room.command('audio', 3)
+  assert.deepEqual(requests, [['/room/control', { action: 'audio', movieId: 'test', connection: 'member', audioId: 3 }]])
+  assert.equal(room.audioId.value, 1)
+  receive(200, 120, 3, false, { audioId: 3, seekRevision: 1 })
+  receive(210, 120, 2, false, { audioId: 1, seekRevision: 1 })
+  assert.equal(room.audioId.value, 3)
+  assert.equal(room.playing.value, false)
+})
+
 test('a delayed room heartbeat cannot rewind playback or the next canplay alignment', t => {
   const { room, video, receive } = mountRoom(t)
   video.currentTime = 124.9

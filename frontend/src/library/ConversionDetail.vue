@@ -30,9 +30,10 @@ async function retry() {
     <span v-if="task?.attempt > 1">第 {{ task.attempt }} 次处理</span>
     <span v-if="task?.durationSec && ['remuxing', 'transcoding'].includes(task.stage)">{{ clock(task.processedSec || 0) }} / {{ clock(task.durationSec) }}</span>
     <span v-if="task?.speed">{{ task.speed.toFixed(1) }}×</span>
+    <span v-if="task?.fps && task.stage === 'transcoding'">{{ Math.round(task.fps) }} fps</span>
     <span v-if="task?.etaSec">{{ remaining(task.etaSec) }}</span>
     <span v-if="task?.outputBytes">已生成 {{ formatBytes(task.outputBytes) }}</span>
-    <span v-if="task?.encoder">{{ task.codec?.toUpperCase() }} · {{ encoderName(task.encoder) }}</span>
+    <span v-if="task?.encoder">{{ task.codec?.toUpperCase() }} · <template v-if="task.acceleration">{{ task.acceleration === 'amf' ? 'AMF' : 'D3D11VA' }} 硬件解码 · </template><template v-else-if="task.encoder === 'h264_amf'">软件解码 · </template>{{ encoderName(task.encoder) }}</span>
     <p v-if="task?.reason">{{ task.reason }}</p>
     <template v-if="task?.canRetry">
       <button type="button" class="secondary" :disabled="busy" @click="retry"><RotateCw :size="14"/>重新检查并处理</button>

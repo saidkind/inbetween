@@ -26,8 +26,8 @@ function checked(response) {
   throw error
 }
 
-export function movieTransport(base, signal, onRoute, view) {
-  const tag = view ? 'view=' + encodeURIComponent(view) : ''
+export function movieTransport(base, signal, onRoute, view, audioId) {
+  const tag = [view && 'view=' + encodeURIComponent(view), audioId && 'audio=' + audioId].filter(Boolean).join('&')
   const videoURL = () => direct ? directURL('/video') + (tag ? '&' + tag : '') : base + '/video' + (tag ? '?' + tag : '')
   let grant
   let direct = false
@@ -55,7 +55,7 @@ export function movieTransport(base, signal, onRoute, view) {
       grant = await getGrant()
       if (grant) {
         await timedRequest(signal, 3500, async request => {
-          const response = await fetch(directURL('/video'), {
+          const response = await fetch(directURL('/video') + (audioId ? '&audio=' + audioId : ''), {
             ...options, signal: request, headers: { Range: 'bytes=0-0' },
           })
           if (response.status !== 206 || !/^bytes 0-0\/\d+$/.test(response.headers.get('Content-Range'))) {

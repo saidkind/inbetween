@@ -15,6 +15,7 @@ import (
 )
 
 type roomInfo struct {
+	AudioID    int       `json:"audioId,omitempty"`
 	SubtitleID string    `json:"subtitleId,omitempty"`
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
@@ -34,7 +35,7 @@ func (rm *room) currentMovie() *movie {
 
 // The caller holds rm.mu, or owns a new room that has not yet been published.
 func (rm *room) info() roomInfo {
-	return roomInfo{SubtitleID: rm.selectedSubtitle().ID, ID: rm.id, Name: rm.name, CreatedAt: rm.createdAt, Movie: rm.currentMovie(), roomPresence: rm.presence(), Playing: rm.playing}
+	return roomInfo{AudioID: rm.selectedAudio(), SubtitleID: rm.selectedSubtitle().ID, ID: rm.id, Name: rm.name, CreatedAt: rm.createdAt, Movie: rm.currentMovie(), roomPresence: rm.presence(), Playing: rm.playing}
 }
 
 func (s *screenings) listRooms(w http.ResponseWriter, r *http.Request) {

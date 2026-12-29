@@ -7,7 +7,7 @@ import { apiFetch, checkSession } from '../shared/session.js'
 import { attachQualityPlayer, qualityDefaults, qualityName } from './movieQuality.js'
 import { readStreamPreference, saveStreamPreference } from './useStreamPlayback.js'
 
-export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted, initialSubtitleId, username }) {
+export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDeleted, initialSubtitleId, initialAudioId, username }) {
   const player = ref(null)
   const quality = reactive(qualityDefaults())
   const qualityControls = {
@@ -34,6 +34,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   const offset = ref(0)
   const resumeAt = ref(0)
   const subtitleId = ref(initialSubtitleId || '')
+  const audioId = ref(initialAudioId || (movie.value?.audioTracks?.length > 1 ? 1 : 0))
   const viewerNames = ref(null)
   const error = ref('')
   const mediaError = ref('')
@@ -53,6 +54,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   const catchingUp = ref(false)
   let reportTimer, alignTimer, holdWake, reportRequest
   let floor = 0
+  let switchingAudio = false
   const observer = playbackDiagnostics(base, () => ({
     movie: movie.value?.id, video: player.value, connected: connected.value, connection: snapshot?.connection,
     playing: playing.value, blocked: blocked.value, stopped: quality.stopped,
@@ -113,6 +115,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     const payload = { action, movieId, connection: snapshot.connection }
     if (snapshot.watch) payload.round = snapshot.watch.round
     if (action === 'subtitle') payload.subtitleId = value
+    else if (action === 'audio') payload.audioId = value
     else {
       payload.value = value
       if (action === 'shift' || action === 'offset') payload.subtitleId = subtitleId.value
@@ -245,7 +248,10 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       return
     }
     if (quality.returning && player.value?.readyState >= 3 && !player.value.seeking) quality.returning = false
-    align()
+    if (switchingAudio && !quality.changing && !quality.returning && !quality.stopped) {
+      switchingAudio = false
+      align(true)
+    } else align()
   }
   function toggle() {
     if (!connected.value || !duration.value || mediaError.value) return
@@ -295,11 +301,11 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   watch([player, movieBase], ([video, filmBase], _, onCleanup) => {
     if (!video || !filmBase) return
     activePlayback = attachQualityPlayer(video, filmBase, quality, {
-      view: observer.view, observer, username, room: base.split('/').at(-1),
+      view: observer.view, observer, username, audioId: audioId.value, room: base.split('/').at(-1),
       long: () => streamEnabled.value,
       connection: () => snapshot?.connection,
       position: () => {
-        if ((!duration.value || mediaError.value) && snapshot) return positionAt(performance.now())
+        if ((switchingAudio || !duration.value || mediaError.value) && snapshot) return positionAt(performance.now())
         if (pendingSeek || quality.returning || quality.stopped) return floor
         return Math.max(floor, video.readyState && !quality.changing ? video.currentTime : 0)
       },
@@ -322,7 +328,8 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
         duration.value = quality.info.duration
         updateElapsed()
         resetSpeed()
-        align()
+        align(switchingAudio)
+        switchingAudio = false
         report()
       },
       onRoute(route, origin) { mediaRoute.value = route; directOrigin.value = origin || '' },
@@ -387,6 +394,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       }
       const newRound = !wasConnected || snapshot?.watch?.round !== next.watch?.round
       if (changedFilm) {
+        switchingAudio = false
         floor = 0
         resetSpeed()
         generation++
@@ -398,6 +406,9 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
         blocked.value = false
         onMovieChange(next.movie)
       }
+      const nextAudio = next.audioId || 0
+      const changedAudio = !changedFilm && audioId.value !== nextAudio
+      audioId.value = nextAudio
       subtitleId.value = next.subtitleId || ''
       movie.value = next.movie
       snapshot = next
@@ -409,8 +420,14 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       resumeAt.value = next.resume && !next.playing ? next.position : 0
       audience.value = next.watch ?? null
       if (!changedFilm) {
-        activePlayback?.connect(next.connection)
-        if (intentional && !pendingSeek) activePlayback?.jump(next.position)
+        if (changedAudio) {
+          switchingAudio = true
+          observer.operation('switch')
+          floor = elapsed.value = next.position
+          buffer.value = { buffered: [], queued: [] }
+        }
+        activePlayback?.connect(next.connection, nextAudio)
+        if (!changedAudio && intentional && !pendingSeek) activePlayback?.jump(next.position)
       }
       align(!wasConnected || intentional, intentional)
       if (newRound) {
@@ -445,7 +462,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
     reportRequest?.abort()
     source?.close()
   })
-  return { observer, quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, viewerNames,
+  return { observer, quality, qualityControls, audience, catchingUp, report, updateElapsed, player, duration, elapsed, buffer, draftTime, playing, connected, blocked, offset, resumeAt, subtitleId, audioId, viewerNames,
     streamSupported, streamEnabled, streamStatus, streamWarning, toggleStream, retryStream,
     error, mediaError, mediaRoute, directOrigin, inspectDirect: () => activePlayback?.inspectDirect(), command, align, canPlay, metadata, toggle, seek }
 }

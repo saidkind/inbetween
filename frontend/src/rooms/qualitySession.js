@@ -260,7 +260,7 @@ export function qualitySession(video, base, info, request, hooks) {
         await sleep(150)
       } while (!signal.aborted)
     } else {
-      index = await json(base + '/stream', signal)
+      index = await json(base + '/stream' + (request.audioId ? '?audio=' + request.audioId : ''), signal)
       if (!index.segments?.length || !Number.isSafeInteger(index.size) || !Number.isSafeInteger(index.initSize) ||
           index.initSize <= 0 || index.initSize > index.size) throw new Error('原画分片不可用。')
       codecs = index.codecs

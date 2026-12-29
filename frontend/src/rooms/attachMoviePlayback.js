@@ -5,10 +5,10 @@ import { movieTransport } from './movieTransport.js'
 import { attachStream } from './useStreamPlayback.js'
 import { bufferedRanges } from './playbackBuffer.js'
 
-export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaError, onRecovery, onStreamStatus, onBufferChange, view }) {
+export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaError, onRecovery, onStreamStatus, onBufferChange, view, audioId }) {
   const controller = new AbortController()
   const { signal } = controller
-  const route = movieTransport(base, signal, onRoute, view)
+  const route = movieTransport(base, signal, onRoute, view, audioId)
   let stopStream, stallTimer, nativeDirectURL
   let routeReady = false, streamRequested = false
   let queued = []
@@ -121,7 +121,7 @@ export function attachMoviePlayback(video, base, { onRoute, onReload, onMediaErr
     stopStream = attachStream(video, base, streamStatus, fragment, ranges => {
       queued = ranges
       reportBuffer()
-    }, onReload, trace, onRecovery)
+    }, onReload, trace, onRecovery, audioId)
   }
 
   function setStreaming(enabled) {

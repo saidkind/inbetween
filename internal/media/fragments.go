@@ -136,7 +136,7 @@ func clocks(moov []byte) ([]trackClock, error) {
 		}
 		result = append(result, t)
 	}
-	if len(result) < 1 || len(result) > 2 {
+	if len(result) < 1 {
 		return nil, errFragment
 	}
 	return result, nil
@@ -278,8 +278,8 @@ func readFragments(r io.Reader, origin, duration float64, send func(Fragment, []
 		if !seen[1] || end <= pos || end > duration+.35 {
 			return errFragment
 		}
-		if len(tracks) > 1 {
-			audioEnd := origin + tracks[1].seconds()
+		for _, track := range tracks[1:] {
+			audioEnd := origin + track.seconds()
 			if math.Abs(audioEnd-end) > .2 {
 				// An AAC trailer may legitimately continue past the last frame.
 				if math.Abs(audioEnd-duration) > .08 || math.Abs(end-duration) > .6 {
