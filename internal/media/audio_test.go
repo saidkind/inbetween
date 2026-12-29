@@ -17,17 +17,17 @@ func TestAMFImportPlans(t *testing.T) {
 	src := mediaStream{Codec: "av1", Width: 1920, Height: 1080, Pixels: "yuv420p10le", Transfer: "bt709"}
 	enc := hardwareEncoders[0]
 	plans := importPlans(src, enc, "windows")
-	if len(plans) != 5 {
+	if len(plans) != 6 {
 		t.Fatalf("plans: %+v", plans)
 	}
-	for i, mode := range []string{"d3d11", "d3d11-vpp", "amf", ""} {
+	for i, mode := range []string{"d3d11", "d3d11-vpp", "amf"} {
 		p := plans[i]
 		output := strings.Join(p.output, " ")
 		input := strings.Join(p.input, " ")
 		if p.encoder != "h264_amf" || p.accel != mode || !strings.HasPrefix(output, "-rc cqp -qp_i 20 -qp_p 22 -quality balanced") || strings.Contains(output, "setsar") || strings.Contains(output, "hwdownload") {
 			t.Errorf("quality or frame path changed: %+v", p)
 		}
-		if mode != "" && !strings.Contains(output, "=1920:1080:format=nv12") {
+		if !strings.Contains(output, "=1920:1080:format=nv12") {
 			t.Error(output)
 		}
 		if i < 2 && (!strings.Contains(input, "-hwaccel d3d11va") || !strings.Contains(input, "-c:v av1 -extra_hw_frames 10")) {
@@ -37,14 +37,25 @@ func TestAMFImportPlans(t *testing.T) {
 			t.Error(p)
 		}
 	}
-	if plans[4].encoder != "libx264" || !strings.Contains(strings.Join(plans[4].output, " "), "-crf 20") {
+	hybrid := plans[3]
+	hybridInput, hybridOutput := strings.Join(hybrid.input, " "), strings.Join(hybrid.output, " ")
+	if hybrid.encoder != "h264_amf" || hybrid.accel != "d3d11-cpu" ||
+		!strings.HasPrefix(hybridOutput, "-rc cqp -qp_i 20 -qp_p 22 -quality balanced") ||
+		!strings.Contains(hybridInput, "-hwaccel d3d11va") || !strings.Contains(hybridInput, "-c:v av1 -extra_hw_frames 10") ||
+		!strings.Contains(hybridOutput, "-vf hwdownload,format=p010le,scale=1920:1080,format=nv12") || strings.Contains(hybridOutput, "-pix_fmt") {
+		t.Fatalf("hybrid 10-bit path: %+v", hybrid)
+	}
+	if plans[4].encoder != "h264_amf" || plans[4].accel != "" || !strings.Contains(strings.Join(plans[4].output, " "), "-pix_fmt yuv420p") {
 		t.Fatal(plans[4])
+	}
+	if plans[5].encoder != "libx264" || !strings.Contains(strings.Join(plans[5].output, " "), "-crf 20") {
+		t.Fatal(plans[5])
 	}
 	if p := importPlans(src, enc, "linux"); len(p) != 2 || p[0].accel != "" {
 		t.Fatal(p)
 	}
 	src.Pixels = "yuv420p"
-	if p := importPlans(src, enc, "windows"); strings.Contains(strings.Join(p[0].output, " "), "-vf") || p[0].accel != "d3d11" {
+	if p := importPlans(src, enc, "windows"); len(p) != 4 || strings.Contains(strings.Join(p[0].output, " "), "-vf") || p[0].accel != "d3d11" {
 		t.Fatal(p)
 	}
 	for _, video := range []mediaStream{

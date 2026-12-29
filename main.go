@@ -132,6 +132,11 @@ func run(addr, dir, web, admin string, config directConfig, disableQuality bool)
 		return err
 	}
 	fmt.Printf("同步放映室监听 %s\n", addr)
+	if host, port, err := net.SplitHostPort(addr); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
+		for _, ip := range server.LANAddresses() {
+			fmt.Printf("局域网地址 http://%s:%s\n", ip, port)
+		}
+	}
 	if room != nil {
 		fmt.Printf("房间 HTTPS 入口 %s\n", publicOrigin)
 		return serveRoomTLS(listener, handler, room, identity)

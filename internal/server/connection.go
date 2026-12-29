@@ -8,7 +8,10 @@ import (
 	"inbetween/internal/httpx"
 )
 
-func connection(w http.ResponseWriter, r *http.Request) {
+// LANAddresses lists the IPv4 addresses other devices on the local network can
+// reach, private ranges first. The console line printed on startup and the
+// connection helper both read from here.
+func LANAddresses() []string {
 	hosts := []string{}
 	interfaces, _ := net.Interfaces()
 	for _, device := range interfaces {
@@ -25,5 +28,9 @@ func connection(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(hosts, func(i, j int) bool {
 		return net.ParseIP(hosts[i]).IsPrivate() && !net.ParseIP(hosts[j]).IsPrivate()
 	})
-	httpx.JSON(w, http.StatusOK, hosts)
+	return hosts
+}
+
+func connection(w http.ResponseWriter, r *http.Request) {
+	httpx.JSON(w, http.StatusOK, LANAddresses())
 }

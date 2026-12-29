@@ -364,6 +364,17 @@ func importPlans(video mediaStream, encoder videoEncoder, platform string) []imp
 			}
 			plans = append(plans, importPlan{encoder.name, mode, input, out})
 		}
+		if video.Pixels == "yuv420p10le" {
+			// Some drivers cannot convert AMF's 10-bit surfaces to NV12 on the
+			// GPU. Keep hardware decoding and encoding, and convert on the CPU.
+			input := append(amdInput("d3d11"), "-xerror")
+			if video.Codec == "av1" {
+				input = append(input, "-c:v", "av1", "-extra_hw_frames", "10")
+			}
+			out := append([]string{}, encoder.quality...)
+			out = append(out, "-vf", fmt.Sprintf("hwdownload,format=p010le,scale=%d:%d,format=nv12", video.Width, video.Height))
+			plans = append(plans, importPlan{encoder.name, "d3d11-cpu", input, out})
+		}
 	}
 	cpu := func(e videoEncoder) importPlan {
 		out := append([]string{}, e.quality...)

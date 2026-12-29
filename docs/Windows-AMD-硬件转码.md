@@ -4,10 +4,10 @@
 
 ## 上传影片时的硬件加速
 
-上传后在片库展开「文件信息」。以 1080p、10 位 AV1 SDR 为例，服务先用当前文件试转最多 12 帧，校验能解码出 8 位 H.264 画面且尺寸不变。优先使用 D3D11VA 硬解和 `scale_d3d11`，也会尝试 `vpp_amf` 做 GPU 格式转换。AV1 在 D3D11VA 下显式选用 FFmpeg 原生解码器并增加 10 个硬件表面。[AMD 的 FFmpeg 硬件加速说明](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/wiki/FFmpeg-and-AMF-HW-Acceleration)
+上传后在片库展开「文件信息」。以 1080p、10 位 AV1 SDR 为例，服务先用当前文件试转最多 12 帧，校验能解码出 8 位 H.264 画面且尺寸不变。优先使用 D3D11VA 硬解和 `scale_d3d11`，也会尝试 `vpp_amf` 做 GPU 格式转换。部分驱动无法在 GPU 上把 10 位 P010 画面转为 NV12 时，会改用 D3D11VA 硬解、CPU 转换和 AMF 编码。AV1 在 D3D11VA 下显式选用 FFmpeg 原生解码器并增加 10 个硬件表面。[AMD 的 FFmpeg 硬件加速说明](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/wiki/FFmpeg-and-AMF-HW-Acceleration)
 
-- 出现「D3D11VA 硬件解码」或「AMF 硬件解码」及「AMD AMF 硬件编码」说明启用了 GPU 视频处理。音轨、封装和文件读写仍需 CPU 和磁盘参与。
-- 出现「软件解码」及「AMD AMF 硬件编码」说明当前输入或驱动未能启用整条 GPU 路径。HDR、全范围色彩及需要填充奇数尺寸的片源会沿用原处理方式。
+- 出现「D3D11VA 硬件解码」或「AMF 硬件解码」及「AMD AMF 硬件编码」说明启用了 GPU 视频处理。10 位片源可能由 CPU 完成 P010 到 NV12 的格式转换。音轨、封装和文件读写仍需 CPU 和磁盘参与。
+- 出现「软件解码」及「AMD AMF 硬件编码」说明当前输入或驱动未能启用 GPU 解码。HDR、全范围色彩及需要填充奇数尺寸的片源会沿用原处理方式。
 - 出现「保留视频编码」说明视频直接复制，进度取决于音轨处理和磁盘读写。
 
 比较速度时用同一片源，保持并发任务数一致，等速度稳定后查看 fps 和倍速。下文的实时转码自检使用放映中的画质档位，入库结果以实际上传任务为准。
