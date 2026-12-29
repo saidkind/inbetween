@@ -131,7 +131,7 @@ test('handoff seeks before preroll, mounts the latest position once, then PATCH 
       polls.push(url)
       const seq = polls.length + 7
       const start = 50 + (seq - 8) * 4
-      return Response.json({ run: 'one', origin: 22, init: { seq: 0, size: 24, codecs: 'avc1' },
+      return Response.json({ run: 'one', origin: 22, produced: 62, recentSpeed: 2.5, reused: true, held: false, init: { seq: 0, size: 24, codecs: 'avc1' },
         segments: [{ seq, size: 24, start, end: start + 4 }], finished: seq === 10 })
     }
     const seq = url.endsWith('/init') ? 0 : Number(url.split('/').at(-1))
@@ -146,6 +146,11 @@ test('handoff seeks before preroll, mounts the latest position once, then PATCH 
   assert.deepEqual(appended, [])
   await session.mount(53.125)
   assert.ok(session.speed() > 0)
+  assert.equal(session.stats().produced, 62)
+  assert.equal(session.stats().recentSpeed, 2.5)
+  assert.equal(session.stats().finished, true)
+  assert.equal(session.stats().reused, true)
+  await session.updateStatus() // A fresh manifest should serve the panel without a new request.
   await session.limit(1000000, 4)
   assert.equal(session.speed(), null)
   assert.deepEqual(patches, [{ limit: 1000000, revision: 4 }])

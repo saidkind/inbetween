@@ -91,7 +91,21 @@ func (s *screenings) deleteMovie(w http.ResponseWriter, r *http.Request) {
 	dir := filepath.Join(s.dir, id)
 	hidden := filepath.Join(s.dir, deletingPrefix+id)
 	s.mu.Lock()
+	movieUpdateMu.Lock()
+	if d := s.storage; d != nil {
+		d.mu.Lock()
+		task := d.tasks[id]
+		active := task != nil && !task.done() && !task.paused()
+		d.mu.Unlock()
+		if active {
+			movieUpdateMu.Unlock()
+			s.mu.Unlock()
+			httpx.Error(w, 409, "影片正在处理，请等待处理结束后删除。")
+			return
+		}
+	}
 	err := os.Rename(dir, hidden)
+	movieUpdateMu.Unlock()
 	if err != nil {
 		s.mu.Unlock()
 		if os.IsNotExist(err) {
@@ -117,5 +131,11 @@ func (s *screenings) deleteMovie(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.pool.withdraw(id, "")
 	cleanupDeletedMovie(hidden)
+	if d := s.storage; d != nil {
+		d.mu.Lock()
+		delete(d.tasks, id)
+		d.mu.Unlock()
+		d.invalidate()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

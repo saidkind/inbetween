@@ -22,7 +22,11 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 		return nil, err
 	}
 	traffic := newTraffic(publicOrigin)
-	l := library{dir: dataDir, settings: store, traffic: traffic}
+	disk, err := newStorage(dataDir, store)
+	if err != nil {
+		return nil, err
+	}
+	l := library{dir: dataDir, settings: store, traffic: traffic, storage: disk}
 	if direct != nil {
 		direct.traffic.Store(traffic)
 	}
@@ -33,6 +37,9 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 	mux.HandleFunc("POST /api/movies/{id}/direct", direct.issue)
 	mux.HandleFunc("GET /api/movies", l.list)
 	mux.HandleFunc("POST /api/movies", l.upload)
+	mux.HandleFunc("POST /api/movies/preflight", l.preflight)
+	mux.HandleFunc("GET /api/conversions", l.conversions)
+	mux.HandleFunc("POST /api/movies/{id}/conversion/retry", l.retryConversion)
 	mux.HandleFunc("GET /api/movies/{id}/{kind}", l.media)
 	mux.HandleFunc("GET /api/movies/{id}/subtitles/{track}", l.subtitleFile)
 	mux.HandleFunc("GET /api/movies/{id}/stream", l.streamInfo)
@@ -45,6 +52,7 @@ func NewRoomHandler(db *sql.DB, accounts *auth.Service, dataDir, web string, dir
 		return nil, err
 	}
 	rooms.registerQuality(mux)
+	rooms.registerStorage(mux)
 	rooms.registerTraffic(mux)
 	rooms.pool.disabled = disableQuality
 	mux.HandleFunc("DELETE /api/rooms/{id}", auth.RequireAdmin(rooms.deleteRoom))

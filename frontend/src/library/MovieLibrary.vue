@@ -3,6 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowUpRight, Captions, ChevronDown, Plus, Search, X } from 'lucide-vue-next'
 import { useMovieSearch } from './useMovieSearch.js'
 import DeleteItem from '../shared/DeleteItem.vue'
+import ConversionDetail from './ConversionDetail.vue'
+import { remaining } from './conversion.js'
 import MovieUpload from './MovieUpload.vue'
 import ConversionStamp from './ConversionStamp.vue'
 import SubtitleForm from '../subtitles/SubtitleForm.vue'
@@ -79,7 +81,13 @@ function closeSubtitle() {
           <span class="library-year" :aria-label="entry.year ? entry.year + ' 年' : '年份未标注'">{{ entry.year || '—' }}</span>
           <div class="library-identity">
             <h3>{{ entry.title }}</h3>
-            <p><span>{{ entry.version }}</span><ConversionStamp :status="entry.status"/></p>
+            <p><span>{{ entry.version }}</span><ConversionStamp :status="entry.status" :task="entry.conversion"/>
+              <span v-if="entry.conversion?.etaSec">{{ remaining(entry.conversion.etaSec) }}</span>
+              <span v-if="entry.duplicateOf" class="same-source">源文件重复</span>
+            </p>
+            <div v-if="entry.conversion?.progress != null" class="import-track" role="progressbar" aria-label="入库进度" :aria-valuenow="entry.conversion.progress">
+              <i :style="{ width: entry.conversion.progress + '%' }"></i>
+            </div>
           </div>
           <button type="button" class="library-sub library-sub-action" @click="attachSubtitle(entry)"><Captions :size="15" aria-hidden="true"/>{{ entry.tracks.length ? '字幕（' + entry.tracks.length + '）' : '添加字幕' }}</button>
           <button type="button" class="library-info" :aria-expanded="expanded === entry.id" :aria-controls="'file-' + entry.id" @click="expanded = expanded === entry.id ? '' : entry.id">
@@ -90,10 +98,13 @@ function closeSubtitle() {
         <div v-show="expanded === entry.id" :id="'file-' + entry.id" class="library-file">
           <dl><dt>原始文件名</dt><dd>{{ entry.filename }}</dd>
             <template v-if="entry.tracks.length"><dt>字幕文件</dt><dd v-for="track in entry.tracks" :key="track.id">{{ track.label }}</dd></template>
-            <template v-if="entry.status === 'processing'"><dt>状态</dt><dd>影片正在处理，完成后即可放映。</dd></template>
+            <template v-if="entry.status === 'processing'"><dt>状态</dt><dd>
+              <ConversionDetail :id="entry.id" :task="entry.conversion" :can-manage="canManage" @refresh="emit('retry')"/>
+            </dd></template>
+            <template v-if="entry.duplicateOf"><dt>相同源文件</dt><dd>{{ movies.find(m => m.id === entry.duplicateOf)?.videoName || '片库已有相同来源的影片' }} · 可保留不同版本</dd></template>
             <template v-if="entry.status === 'failed'"><dt>状态</dt><dd>处理失败：{{ entry.error }}</dd></template>
           </dl>
-          <DeleteItem v-if="canManage" :endpoint="'/api/movies/' + entry.id" label="删除影片" :name="entry.filename" consequence="影片和外挂字幕将永久删除，正在放映它的房间会停止播放并可重新选电影。" @deleted="emit('delete', entry.id)"/>
+          <DeleteItem v-if="canManage && (entry.status !== 'processing' || entry.conversion?.canRetry)" :endpoint="'/api/movies/' + entry.id" label="删除影片" :name="entry.filename" consequence="影片和外挂字幕将永久删除，正在放映它的房间会停止播放并可重新选电影。" @deleted="emit('delete', entry.id)"/>
         </div>
       </article>
     </div>

@@ -163,6 +163,22 @@ export function qualitySession(video, base, info, request, hooks) {
       }
     })
   }
+  let live = {}, lastUpdate = -Infinity, checking = false
+  function recordStatus(sample) {
+    live = { produced: sample.produced, recentSpeed: sample.recentSpeed, held: sample.held,
+      reused: sample.reused, finished: sample.finished, failed: sample.failed }
+    lastUpdate = performance.now()
+  }
+  async function updateStatus() {
+    if (!active || !controlled || checking || signal.aborted || performance.now() - lastUpdate < 1500) return
+    checking = true
+    const before = lastUpdate
+    try {
+      const sample = await json(path + '/status', signal)
+      if (!signal.aborted && sample.run === run && before === lastUpdate) recordStatus(sample)
+    } catch { /* The manifest and playback retries remain authoritative. */ }
+    finally { checking = false }
+  }
   async function refresh() {
     const suffix = previous ? '?from=' + (previous.seq + 1) : ''
     const m = await retryDownload(() => json(path + '/manifest' + suffix, signal))
@@ -176,6 +192,7 @@ export function qualitySession(video, base, info, request, hooks) {
     firstMs = m.firstMs
     encoderSpeed = m.speed
     trace.manifest(m)
+    recordStatus(m)
     origin = m.origin
     manifest = m.segments
     finished = m.finished
@@ -372,7 +389,7 @@ export function qualitySession(video, base, info, request, hooks) {
     report()
     pump()
   }
-  return { prepare, mount, dispose, retryTransfer: recovery.retry, observe: trace.snapshot, get hardware() { return hardware },
+  return { prepare, mount, dispose, updateStatus, retryTransfer: recovery.retry, observe: trace.snapshot, get hardware() { return hardware },
     async limit(limit, revision) {
       await patch({ limit, revision })
       // A request already in flight can contain bytes sent at the old
@@ -384,6 +401,6 @@ export function qualitySession(video, base, info, request, hooks) {
     },
     setStreaming(value) { long = value },
     suspend(value) { pausedFetch = value },
-    stats: () => ({ firstMs, encoder, acceleration, encoderSpeed, bytes, seconds, bitrate: seconds ? Math.round(bytes * 8 / seconds) : null }),
+    stats: () => ({ ...(performance.now() - lastUpdate < 6000 ? live : {}), firstMs, encoder, acceleration, encoderSpeed, bytes, seconds, bitrate: seconds ? Math.round(bytes * 8 / seconds) : null }),
     speed: () => meter.speed(performance.now()) }
 }

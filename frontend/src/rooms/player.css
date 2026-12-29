@@ -255,7 +255,7 @@ body.pip-room { min-width: 0; overflow: hidden; background: #090b0a; }
   width: auto; color: #e0d5bd; font-size: 11px; white-space: nowrap;
 }
 .controls .media-route[data-route="direct"] { color: #bad4b5; }
-.controls .media-route[aria-expanded="true"] { color: var(--accent); }
+.controls .media-route[aria-expanded="true"], .controls .recent-toggle[aria-expanded="true"] { color: var(--accent); }
 .movie-volume { display: flex; align-items: center; }
 .movie-volume .console-slider { width: 76px; height: 28px; }
 .screen { container-type: inline-size; }

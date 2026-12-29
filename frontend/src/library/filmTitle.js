@@ -28,5 +28,5 @@ export function catalogEntry(movie) {
   const subtitle = tracks.length > 1 ? tracks.length + ' 份字幕' : movie.subtitleName?.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || (movie.subtitleName ? '已配字幕' : '暂无')
   const status = movie.status || ''
   return { id: movie.id, filename, title, year, version, subtitle, tracks, added: Date.parse(movie.createdAt) || 0,
-    status, error: movie.error || '', playable: status !== 'processing' && status !== 'failed' }
+    status, conversion: movie.conversion, duplicateOf: movie.duplicateOf, error: movie.error || '', playable: status !== 'processing' && status !== 'failed' }
 }

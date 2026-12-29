@@ -25,7 +25,7 @@ function playbackKey(event) {
 }
 
 export function usePlayerControls({ player, playing, connected, duration, mediaError, toggle, seek, command,
-  track, showSubtitles, fullScreen, pipBody, controlsActivity }) {
+  track, showSubtitles, toggleRecent, fullScreen, pipBody, controlsActivity }) {
   const volume = ref(savedVolume())
   const muted = ref(false)
   const showDanmaku = ref(true)
@@ -114,6 +114,7 @@ export function usePlayerControls({ player, playing, connected, duration, mediaE
         stepVolume(key === 'arrowup' ? 1 : -1)
         break
       case 'm': toggleMute(); break
+      case 'r': toggleRecent(); break
       case 'f':
         if (!pipBody.value) fullScreen()
         break
@@ -141,5 +142,5 @@ export function usePlayerControls({ player, playing, connected, duration, mediaE
     }
     event.preventDefault()
   }
-  return { volume, muted, showDanmaku, infoOpen, notice, setVolume, toggleMute, wheel, pictureDown, pictureClick, doubleClick, shortcut }
+  return { volume, muted, showDanmaku, infoOpen, notice, hint, setVolume, toggleMute, wheel, pictureDown, pictureClick, doubleClick, shortcut }
 }

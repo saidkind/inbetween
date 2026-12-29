@@ -1,12 +1,13 @@
 <script setup>
 import { CircleAlert, Hourglass } from 'lucide-vue-next'
-defineProps({ status: String })
+import { conversionLabel } from './conversion.js'
+defineProps({ status: String, task: Object })
 </script>
 
 <template>
   <span v-if="status === 'processing' || status === 'failed'" class="conversion-stamp" :class="{ failed: status === 'failed' }">
     <component :is="status === 'failed' ? CircleAlert : Hourglass" :size="12" aria-hidden="true"/>
-    {{ status === 'failed' ? '处理失败' : '处理中' }}
+    {{ status === 'failed' ? '处理失败' : conversionLabel(task) }}
   </span>
 </template>
 

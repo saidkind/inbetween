@@ -30,6 +30,16 @@ func (s *screenings) addSubtitle(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, err)
 		return
 	}
+	needed := r.ContentLength
+	if needed < 0 {
+		needed = media.MaxPGSBytes
+	}
+	hold, err := s.storage.claim(min(needed, media.MaxPGSBytes))
+	if err != nil {
+		httpx.Failure(w, err)
+		return
+	}
+	defer hold.release()
 	stage, err := os.MkdirTemp(dir, ".subtitle-")
 	if err != nil {
 		httpx.Failure(w, err)
@@ -85,6 +95,7 @@ func (s *screenings) addSubtitle(w http.ResponseWriter, r *http.Request) {
 		rm.mu.Unlock()
 	}
 	s.mu.Unlock()
+	s.storage.invalidate()
 	httpx.JSON(w, http.StatusCreated, m)
 }
 

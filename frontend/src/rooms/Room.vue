@@ -5,11 +5,12 @@ import { qualityName } from './movieQuality.js'
 import MoviePicker from '../library/MoviePicker.vue'
 import { apiFetch } from '../shared/session.js'
 import { ref, reactive, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
-import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard, TriangleAlert, RotateCw, RotateCcw, Keyboard, Activity, X } from 'lucide-vue-next'
+import { MonitorPlay, Play, Pause, Volume2, VolumeX, Maximize, Maximize2, PictureInPicture2, MessageSquare, Link2, Check, Copy, ArrowLeft, Clapperboard, TriangleAlert, RotateCw, RotateCcw, Keyboard, Activity, Captions, X } from 'lucide-vue-next'
 
 import { filmTitle } from '../library/filmTitle.js'
 import SubtitleOverlay from '../subtitles/SubtitleOverlay.vue'
 import VttTrack from '../subtitles/VttTrack.vue'
+import RecentSubtitles from '../subtitles/RecentSubtitles.vue'
 import { useSubtitleSize } from '../subtitles/useSubtitleSize.js'
 import MovieUpload from '../library/MovieUpload.vue'
 import { subtitleTracks } from '../subtitles/subtitleTracks.js'
@@ -102,6 +103,9 @@ const { observer, quality, qualityControls, audience, catchingUp, report, update
 const track = computed(() => tracks.value.find(t => t.id === subtitleId.value) || tracks.value[0])
 const trackURL = computed(() => track.value ? movieBase.value + '/subtitles/' + track.value.id : '')
 const subtitleKey = computed(() => trackURL.value + ':' + subtitleVersion.value)
+const vttTrack = ref(null)
+const overlay = ref(null)
+const recent = ref(null)
 watch([subtitleKey, showSubtitles], () => { subtitleState.value = null }, { flush: 'sync' })
 function subtitleError() {
   subtitleState.value = { phase: 'failed', reason: '请检查连接和字幕文件。' }
@@ -143,7 +147,7 @@ const fullscreen = computed(() => ['native', 'expanded'].includes(playerMode.val
 const qualityOpen = ref(false)
 const watchOpen = ref(false)
 const diagnostic = computed(() => observer.state.notice)
-const showDiagnostic = computed(() => diagnostic.value && !waiting.value && !qualityOpen.value &&
+const showDiagnostic = computed(() => diagnostic.value && !recent.value && !waiting.value && !qualityOpen.value &&
   !watchOpen.value && !infoOpen.value && !chatOpen.value && !mediaError.value &&
   ((!quality.issue && !streamWarning.value) || ['stall', 'offline', 'manual'].includes(diagnostic.value.kind)))
 const diagnosticFocus = ref('')
@@ -165,9 +169,9 @@ const playLabel = computed(() => {
 })
 const canResume = computed(() => !waiting.value && connected.value && resumeAt.value > 0 && resumeAt.value < duration.value - 0.05 && !mediaError.value)
 const { supported: supportsPip, body: pipBody, opening: openingPip, open: openPip, close: closePip } = useDocumentPip(screen)
-const { volume, muted, showDanmaku, infoOpen, notice, setVolume, toggleMute, wheel, pictureDown, pictureClick, doubleClick, shortcut } =
+const { volume, muted, showDanmaku, infoOpen, notice, hint, setVolume, toggleMute, wheel, pictureDown, pictureClick, doubleClick, shortcut } =
   usePlayerControls({ player, playing, connected, duration, mediaError, toggle, seek, command,
-    track, showSubtitles, fullScreen, pipBody, controlsActivity })
+    track, showSubtitles, toggleRecent, fullScreen, pipBody, controlsActivity })
 // In fullscreen the controls float over the picture and step aside while the
 // film plays undisturbed.
 const chatOpen = ref(false)
@@ -177,10 +181,37 @@ const controls = ref(null)
 const controlsIdle = ref(false)
 let idleTimer = null
 
+const recentBlocked = computed(() => waiting.value || canResume.value || blocked.value || !!mediaError.value ||
+  quality.changing || quality.returning || quality.stopped)
+function toggleRecent() {
+  if (recent.value) return closeRecent()
+  if (!track.value) return hint('当前影片没有字幕')
+  if (track.value.kind === 'pgs') return hint('图像字幕暂不支持文字回看')
+  if (!showSubtitles.value) return hint('字幕已关闭，按 C 开启')
+  if (subtitleState.value?.phase === 'failed') return hint('字幕加载失败，请重试字幕')
+  const video = player.value
+  if (recentBlocked.value || !video || video.seeking || video.readyState < 2) return hint('请等画面就绪后再回看')
+  const source = track.value.kind === 'vtt' ? vttTrack.value : overlay.value
+  const lines = source?.recent(video.currentTime)
+  if (lines === undefined) return hint('正在准备字幕回看')
+  if (lines === null) return hint('无法读取最近字幕')
+  if (!lines.length) return hint('最近 20 秒没有可回看的字幕')
+  qualityOpen.value = infoOpen.value = watchOpen.value = chatOpen.value = false
+  notice.value = ''
+  recent.value = lines
+}
+function closeRecent() {
+  recent.value = null
+}
+watch([subtitleKey, showSubtitles, offset, player, pipBody, picker], closeRecent)
+watch([recentBlocked, qualityOpen, infoOpen, watchOpen, chatOpen], flags => {
+  if (flags.some(Boolean)) closeRecent()
+})
+
 function controlsActivity() {
   controlsIdle.value = false
   clearTimeout(idleTimer)
-  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value && !watchOpen.value && !qualityOpen.value) {
+  if (fullscreen.value && playing.value && !blocked.value && !mediaError.value && !chatOpen.value && !infoOpen.value && !watchOpen.value && !qualityOpen.value && !recent.value) {
     idleTimer = setTimeout(() => {
       controlsIdle.value = !controls.value?.querySelector(':focus-visible, .seek-preview')
     }, 3000)
@@ -191,7 +222,7 @@ function syncFullscreen() {
   else if (playerMode.value === 'native') playerMode.value = 'inline'
   controlsActivity()
 }
-watch([fullscreen, playing, blocked, chatOpen, infoOpen, watchOpen, qualityOpen, mediaError], controlsActivity)
+watch([fullscreen, playing, blocked, chatOpen, infoOpen, watchOpen, qualityOpen, recent, mediaError], controlsActivity)
 
 watch(qualityOpen, open => {
   if (open) watchOpen.value = chatOpen.value = infoOpen.value = false
@@ -216,7 +247,10 @@ function closeChat() {
   chatButton.value?.focus({ preventScroll: true })
 }
 watch(fullscreen, value => {
-  if (!value) chatOpen.value = watchOpen.value = false
+  if (!value) {
+    closeRecent()
+    chatOpen.value = watchOpen.value = false
+  }
 })
 watch(screen, el => { if (!el) playerMode.value = 'inline' })
 
@@ -272,7 +306,8 @@ function keydown(e) {
   if (e.defaultPrevented || e.isComposing || picker.value || document.querySelector('dialog[open], .account-menu[open]')) return
   controlsActivity()
   if (e.key === 'Escape') {
-    if (qualityOpen.value) qualityOpen.value = false
+    if (recent.value) closeRecent()
+    else if (qualityOpen.value) qualityOpen.value = false
     else if (watchOpen.value) watchOpen.value = false
     else if (infoOpen.value) infoOpen.value = false
     else if (fullscreen.value && chatOpen.value) closeChat()
@@ -353,10 +388,11 @@ onBeforeUnmount(() => {
         <canvas class="quality-still" :key="movie.id + '-still'" aria-hidden="true"></canvas>
         <video :key="movie.id" ref="player" :volume.prop="volume / 100" :muted.prop="muted" :preservesPitch.prop="true" crossorigin="anonymous" playsinline preload="auto" disablepictureinpicture
           @loadedmetadata="metadata" @canplay="canPlay" @timeupdate="updateElapsed" @waiting="report" @playing="report" @seeked="report"
+          @seeking="closeRecent" @emptied="closeRecent"
           @ended="!quality.changing && !quality.returning && !quality.stopped && player?.ended && command('ended', duration)">
-          <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" :key="subtitleKey" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleError"/>
+          <VttTrack v-if="showSubtitles && track?.kind === 'vtt'" ref="vttTrack" :key="subtitleKey" :src="trackURL" :label="track.name" :srt="/\.srt$/i.test(track.name)" :offset="offset" @error="subtitleError"/>
         </video>
-        <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" :key="subtitleKey" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100"
+        <SubtitleOverlay v-if="showSubtitles && track && track.kind !== 'vtt' && player && duration" ref="overlay" :key="subtitleKey" :video="player" :src="trackURL" :kind="track.kind" :offset="offset" :scale="subtitleSize / 100"
           @error="subtitleError" @status="subtitleState = $event"/>
         <div v-if="mediaError" class="screen-message">
           {{ mediaError }}
@@ -406,6 +442,7 @@ onBeforeUnmount(() => {
           <button type="button" @click="qualityOpen = true">打开画质与带宽</button>
         </aside>
         <output v-if="notice" class="player-notice">{{ notice }}</output>
+        <RecentSubtitles v-if="recent" :lines="recent" @close="closeRecent"/>
         <section v-if="infoOpen" class="playback-info" aria-label="播放信息与快捷键">
           <button type="button" aria-label="关闭播放信息" @click="infoOpen = false"><X :size="17"/></button>
           <h3>本机播放信息</h3>
@@ -416,9 +453,10 @@ onBeforeUnmount(() => {
           <p><kbd>Shift + ← →</kbd>跳转 30 秒　<kbd>[ ]</kbd>字幕校准</p>
           <h3>本机操作</h3>
           <p><kbd>↑ ↓</kbd>音量　<kbd>M</kbd>静音　<kbd>F</kbd>全屏</p>
-          <p><kbd>C</kbd>字幕　<kbd>D</kbd>弹幕　<kbd>I</kbd>播放信息</p>
+          <p><kbd>C</kbd>字幕　<kbd>R</kbd>最近字幕</p>
+          <p><kbd>D</kbd>弹幕　<kbd>I</kbd>播放信息</p>
         </section>
-        <QualityPanel v-if="qualityOpen" :state="quality" :controls="qualityControls" :supported="streamSupported" :streaming="streamEnabled"
+        <QualityPanel v-if="qualityOpen" :position="elapsed" :state="quality" :controls="qualityControls" :supported="streamSupported" :streaming="streamEnabled"
           :ahead="bufferedAhead(buffer.buffered, elapsed, duration)" :route="routeLabels[mediaRoute].label" @close="qualityOpen = false" @stream="toggleStream"/>
         <div v-else-if="quality.issue && !showDiagnostic" class="stream-warning">
           <TriangleAlert :size="20"/><div role="alert"><strong>画质设置未生效</strong><p>{{ quality.issue }}</p></div>
@@ -451,6 +489,10 @@ onBeforeUnmount(() => {
         <button type="button" class="media-route" :data-route="mediaRoute" :aria-expanded="infoOpen" aria-label="播放信息与快捷键"
           :title="routeLabels[mediaRoute].detail + ' · 播放信息与快捷键 (I)'" @click="infoOpen = !infoOpen">
           <Keyboard :size="15"/>{{ routeLabels[mediaRoute].label }}
+        </button>
+        <button v-if="track && track.kind !== 'pgs'" type="button" class="recent-toggle" aria-label="最近字幕"
+          title="最近字幕 (R) · 仅本机" aria-keyshortcuts="R" :aria-expanded="!!recent" :aria-controls="recent ? 'recent-subtitles' : undefined" @click="toggleRecent">
+          <Captions :size="19"/>
         </button>
         <div class="movie-volume">
           <button type="button" @click="toggleMute" :aria-label="muted ? '取消静音' : '静音'" title="影片静音 (M)"><component :is="muted ? VolumeX : Volume2" :size="19"/></button>

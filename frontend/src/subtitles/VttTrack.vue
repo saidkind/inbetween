@@ -1,6 +1,7 @@
 <script setup>
 import { apiFetch } from '../shared/session.js'
 import { applySrtAlignment } from './srtAlignment.js'
+import { recentSubtitles, vttText } from './recentSubtitles.js'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps({ src: String, label: String, offset: Number, srt: Boolean })
@@ -8,6 +9,13 @@ const emit = defineEmits(['error'])
 const url = ref('')
 const request = new AbortController()
 let cues = []
+let track
+
+defineExpose({
+  recent(time) {
+    if (track?.cues) return recentSubtitles(track.cues, time, vttText)
+  },
+})
 
 function applyOffset() {
   for (const { cue, start, end } of cues) {
@@ -17,7 +25,7 @@ function applyOffset() {
 }
 watch(() => props.offset, applyOffset)
 function loaded(event) {
-  const track = event.target.track
+  track = event.target.track
   track.mode = 'showing'
   cues = Array.from(track.cues || [], cue => {
     if (props.srt) applySrtAlignment(cue)

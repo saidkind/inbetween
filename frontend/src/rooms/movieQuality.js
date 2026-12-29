@@ -315,6 +315,11 @@ export function attachQualityPlayer(video, base, state, hooks) {
   connect(hooks.connection())
   return {
     load, change, connect, setStreaming, diagnostics,
+    async updateStatus() {
+      const session = active
+      await session?.updateStatus?.()
+      if (!disposed() && session === active && controlled) state.stats = session?.stats?.() ?? null
+    },
     retryTransfer: () => active?.retryTransfer(),
     observe: at => active?.observe?.(at),
     remember(value) { state.remember = value; store.write(state) },

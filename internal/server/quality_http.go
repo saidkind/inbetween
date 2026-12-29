@@ -122,11 +122,15 @@ func validLimit(rate int) bool {
 }
 
 func (s *screenings) registerQuality(mux *http.ServeMux) {
-	s.pool = newQualityPool(s.dir)
+	if s.storage != nil {
+		s.pool = s.storage.pool
+	} else {
+		s.pool = newQualityPool(s.dir)
+	}
 	mux.HandleFunc("GET /api/movies/{id}/qualities", s.qualities)
 	mux.HandleFunc("POST /api/movies/{id}/playbacks", s.createPlayback)
 	const path = "/api/movies/{id}/playbacks/{sid}"
-	for _, suffix := range []string{"/manifest", "/init", "/source", "/segments/{seq}"} {
+	for _, suffix := range []string{"/manifest", "/status", "/init", "/source", "/segments/{seq}"} {
 		mux.HandleFunc("GET "+path+suffix, s.servePlayback)
 	}
 	mux.HandleFunc("PATCH "+path, s.servePlayback)
@@ -351,6 +355,12 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := filepath.Base(r.URL.Path)
+	if action == "status" && j != nil {
+		fields := map[string]any{"run": j.id, "recentSpeed": j.recentSpeed(), "produced": j.produced, "held": j.held, "finished": j.done && !j.failed, "failed": j.failed, "reused": sess.reused}
+		p.mu.Unlock()
+		httpx.JSON(w, 200, fields)
+		return
+	}
 	if action == "manifest" && j != nil {
 		if j.busy {
 			p.mu.Unlock()

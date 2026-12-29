@@ -70,3 +70,22 @@ func (s *Store) SetMaxUploadBytes(limit int64) error {
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxUploadKey, strconv.FormatInt(limit, 10))
 	return err
 }
+
+const DefaultReserve = 10 << 30
+
+func (s *Store) DiskReserve() (int64, error) {
+	var n int64
+	err := s.db.QueryRow("SELECT value FROM settings WHERE key='disk_reserve_bytes'").Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DefaultReserve, nil
+	}
+	return n, err
+}
+
+func (s *Store) SetDiskReserve(n int64) error {
+	if n < 0 || n > 1<<50 || n%(1<<30) != 0 {
+		return httpx.InputError("请填写非负整数 GiB。")
+	}
+	_, err := s.db.Exec("INSERT INTO settings(key,value) VALUES('disk_reserve_bytes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", strconv.FormatInt(n, 10))
+	return err
+}

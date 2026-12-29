@@ -26,6 +26,14 @@ const (
 )
 
 type movie struct {
+	Owner      int64       `json:"-"`
+	SourceSize int64       `json:"sourceBytes,omitempty"`
+	Digest     string      `json:"-"`
+	Stage      string      `json:"stage,omitempty"`
+	Attempt    int         `json:"attempt,omitempty"`
+	Conversion *conversion `json:"conversion,omitempty"`
+	Duplicate  string      `json:"duplicateOf,omitempty"`
+
 	subtitleInfo
 	Tracks    []subtitleTrack `json:"subtitleTracks,omitempty"`
 	ID        string          `json:"id"`
@@ -49,6 +57,7 @@ type uploadLimits interface {
 }
 
 type library struct {
+	storage  *storage
 	traffic  *trafficMonitor
 	dir      string
 	settings uploadLimits
@@ -59,11 +68,22 @@ var validID = regexp.MustCompile("^[a-f0-9]{32}$")
 // Subtitle uploads and background preparation both update movie.json.
 var movieUpdateMu sync.Mutex
 
+// Upload provenance stays in the catalog. SSE events and API responses
+// only expose the matching movie ID or the viewer's retry permission.
+type movieRecord struct {
+	movie
+	OwnerID    int64  `json:"ownerId,omitempty"`
+	SourceHash string `json:"sourceHash,omitempty"`
+}
+
 func readMovie(dir string) (movie, error) {
 	var m movie
 	data, err := os.ReadFile(filepath.Join(dir, "movie.json"))
 	if err == nil {
-		err = json.Unmarshal(data, &m)
+		var record movieRecord
+		err = json.Unmarshal(data, &record)
+		m = record.movie
+		m.Owner, m.Digest = record.OwnerID, record.SourceHash
 		m.includeOriginalSubtitle()
 	}
 	return m, err
@@ -101,7 +121,9 @@ func (m movie) track(id string) (subtitleTrack, bool) {
 // Readers may list the library while a conversion updates the status, so the
 // file is replaced atomically instead of being truncated in place.
 func writeMovie(dir string, m movie) error {
-	data, err := json.Marshal(m)
+	m.Conversion = nil
+	m.Duplicate = ""
+	data, err := json.Marshal(movieRecord{m, m.Owner, m.Digest})
 	if err != nil {
 		return err
 	}

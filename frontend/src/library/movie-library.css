@@ -99,3 +99,6 @@ body:has(.library-sub-dialog[open]) { overflow: hidden; }
   .library-sub, .library-info, .library-create { gap: 4px; font-size: 12px; }
   .library-create svg { display: none; }
 }
+.import-track { margin-top: 8px; width: min(310px, 100%); height: 5px; background: var(--raised); }
+.import-track i { display: block; height: 100%; background: var(--live); }
+.same-source { color: var(--oxblood); border-bottom: 1px dotted currentColor; }

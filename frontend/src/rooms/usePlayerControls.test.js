@@ -9,6 +9,7 @@ function controls(t) {
     player: ref({ currentTime: 4 }), playing: ref(false), connected: ref(true),
     duration: ref(33), mediaError: ref(''), track: ref({ id: 'sub' }),
     showSubtitles: ref(true), pipBody: ref(null),
+    toggleRecent: () => calls.push('recent'),
     toggle: () => calls.push('toggle'), fullScreen: () => calls.push('fullscreen'),
     seek: time => calls.push(['seek', time]), command: (...args) => calls.push(args), controlsActivity() {},
   }
@@ -49,11 +50,19 @@ test('player keys distinguish room commands from local settings and clamp seeks'
   assert.deepEqual(calls, ['toggle', ['seek', 0], ['seek', 9], ['seek', 33], ['shift', -0.5], ['shift', 0.5]])
 })
 
+test('R toggles a local snapshot without posting playback or subtitle commands', t => {
+  const { calls, key } = controls(t)
+  assert.equal(key('r'), true)
+  assert.equal(key('r', { repeat: true }), false)
+  assert.equal(key('R'), true)
+  assert.deepEqual(calls, ['recent', 'recent'])
+})
+
 test('typing, slider focus, shortcuts and composition do not operate the player', t => {
   const { calls, key } = controls(t)
   for (const options of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true },
     { target: { isContentEditable: true } }, { target: { closest: s => s.includes('input') } }, { defaultPrevented: true }]) {
-    for (const k of [' ', 'ArrowLeft', 'f', 'm', ']']) assert.equal(key(k, options), false)
+    for (const k of [' ', 'ArrowLeft', 'f', 'm', 'r', ']']) assert.equal(key(k, options), false)
   }
   assert.equal(key(' ', { target: { closest: s => s.includes('button') } }), false)
   assert.equal(key('f', { repeat: true }), false)

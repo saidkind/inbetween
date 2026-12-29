@@ -4,12 +4,23 @@ import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { withScriptResolution } from './assResolution.js'
 import { syncAssAnimations } from './subtitleClock.js'
 import { attachPgs } from './pgsPlayback.js'
+import { assText, buildAssIndex } from './assDialogue.js'
+import { recentSubtitles } from './recentSubtitles.js'
 
 const props = defineProps({ video: HTMLVideoElement, src: String, kind: String, offset: Number, scale: Number })
 const emit = defineEmits(['error', 'status'])
 const container = ref(null)
 const abort = new AbortController()
 let styled, bitmap
+let dialogues
+
+defineExpose({
+  recent(time) {
+    // undefined while preparing, null on failure, [] in a quiet scene.
+    if (!dialogues) return dialogues
+    return recentSubtitles(dialogues, time, assText, props.offset)
+  },
+})
 
 function applyOffset() {
   if (styled) styled.delay = props.offset
@@ -45,6 +56,10 @@ onMounted(async () => {
       // A track added mid-film missed the playing event that starts ASS.js's frame loop.
       if (!props.video.paused && props.video.readyState >= 3) props.video.dispatchEvent(new Event('playing'))
       syncAssAnimations(props.video, container.value, abort.signal)
+      // The extra index must never delay or disable the ASS renderer.
+      buildAssIndex(script, abort.signal).then(entries => {
+        if (!abort.signal.aborted) dialogues = entries
+      }).catch(() => { dialogues = null })
     } else {
       emit('status', { phase: 'loading' })
       const [{ PgsRenderer }, { default: workerUrl }] = await Promise.all([

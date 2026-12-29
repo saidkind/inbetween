@@ -12,6 +12,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   const quality = reactive(qualityDefaults())
   const qualityControls = {
     load: () => activePlayback?.load(),
+    updateStatus: () => activePlayback?.updateStatus?.(),
     change(id, limit) {
       if (quality.current.id !== id || (!quality.limit && limit)) observer.operation('switch')
       return activePlayback?.change(id, limit)

@@ -1,11 +1,11 @@
 <script setup>
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { Check, X, SlidersHorizontal } from 'lucide-vue-next'
 import { speedLabel } from './watchStatus.js'
 import { clock } from './playbackClock.js'
 
 const props = defineProps({
-  state: Object, controls: Object, ahead: Number, route: String, supported: Boolean, streaming: Boolean,
+  state: Object, controls: Object, position: Number, ahead: Number, route: String, supported: Boolean, streaming: Boolean,
 })
 const emit = defineEmits(['close', 'stream'])
 const panel = ref(null)
@@ -37,7 +37,14 @@ const option = computed(() => props.state.info?.options.find(q => q.id === chose
 const warning = computed(() => limit.value && option.value?.bitrate > 8 * limit.value / 1.25)
 const unavailable = computed(() => !props.supported || !props.state.info)
 function apply(id, bytes) { props.controls.change(id, bytes) }
+let statusTimer
+const stats = computed(() => props.state.stats)
+const lead = computed(() => Math.max(0, Math.floor(stats.value?.produced - props.position)))
+function updateStatus() { if (props.state.current.id !== 'original') props.controls.updateStatus() }
+onBeforeUnmount(() => clearInterval(statusTimer))
 onMounted(() => {
+  updateStatus()
+  statusTimer = setInterval(updateStatus, 2000)
   props.controls.load()
   panel.value?.focus({ preventScroll: true })
 })
@@ -106,9 +113,20 @@ onMounted(() => {
         <span>{{ state.hardware ? '硬件转码' : '软件转码' }} · 目标 {{ state.current.bitrate / 1e6 }} Mbps</span>
         <span v-if="state.stats?.bitrate">实际均值 {{ (state.stats.bitrate / 1e6).toFixed(2) }} Mbps</span>
       </div>
+      <div v-if="state.current.id !== 'original' && Number.isFinite(stats?.produced)" class="live-transcode">
+        <div class="quality-meta">
+          <strong>{{ stats.failed ? '转码中断' : stats.finished ? '已生成到片尾' : stats.held ? '预取充足，等待继续' : '正在转码' }}</strong>
+          <span v-if="stats.reused">共用转码</span>
+          <span v-if="stats.recentSpeed && !stats.held && !stats.finished">近期 {{ stats.recentSpeed.toFixed(1) }}×</span>
+        </div>
+        <div class="quality-meta">
+          <span>已生成至 {{ clock(stats.produced) }}</span>
+          <span>领先画面 {{ lead }} 秒</span>
+        </div>
+      </div>
       <div v-if="accelerationMode && state.current.id !== 'original'" class="quality-meta">{{ accelerationMode }}</div>
       <footer class="quality-meta">
-        <span v-if="state.stats?.encoderSpeed">首片 {{ (state.stats.firstMs / 1000).toFixed(1) }} 秒 · 转码 {{ state.stats.encoderSpeed.toFixed(1) }}×</span>
+        <span v-if="state.stats?.encoderSpeed">首片 {{ (state.stats.firstMs / 1000).toFixed(1) }} 秒 · 平均 {{ state.stats.encoderSpeed.toFixed(1) }}×</span>
         <span v-else>仅影响当前观看端</span>
         <button type="button" @click="controls.diagnostics">导出播放诊断</button>
       </footer>
@@ -135,6 +153,8 @@ button[aria-pressed=true] { color: var(--accent); background:#e3bd7c1c; }
 header button { display:flex; }
 .quality-meta { color:var(--muted);font-size:12px; padding:6px 0 4px; }
 .quality-list button { display:grid;grid-template-columns:18px 1fr 1fr 1fr; gap:5px; text-align:left; width:100%; align-items:center; padding:6px 5px; border-radius:5px; }
+.live-transcode { border-left: 2px solid var(--accent); margin: 9px 0; padding: 2px 9px 6px; background: #e3bd7c10; }
+.live-transcode strong { color: var(--accent); }
 footer.quality-meta { padding-bottom: 0; }
 .quality-list span, small { font-size:12px; color:var(--muted); }
 small { text-align:right; }

@@ -22,6 +22,7 @@ const cacheBudget = 2_000_000_000
 const leaseTime = time.Minute
 
 type qualityPool struct {
+	storage  *storage
 	mu       sync.Mutex
 	dir      string
 	info     map[string]media.QualityInfo
@@ -358,7 +359,17 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 				}
 			}
 			size := int64(len(data))
-			if !p.reserveLocked(size) {
+			var booking *reservation
+			if p.storage != nil {
+				booking = &reservation{owner: p.storage}
+			}
+			spaceErr := booking.tryResize(size)
+			if errors.Is(spaceErr, errSpace) {
+				p.evictIdleLocked()
+				spaceErr = booking.tryResize(size)
+			}
+			if spaceErr != nil || !p.reserveLocked(size) {
+				booking.release()
 				j.failure = "cache"
 				p.mu.Unlock()
 				return errors.New("playback cache full")
@@ -367,6 +378,7 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 			p.mu.Unlock()
 			filename := filepath.Join(p.dir, fmt.Sprintf("%s-%d.part", j.id, f.Seq))
 			err := os.WriteFile(filename, data, 0600)
+			booking.release()
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			if err != nil || ctx.Err() != nil {

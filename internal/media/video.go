@@ -22,9 +22,10 @@ import (
 // Keep logs bounded, but inspect diagnostics beyond the first 2 KiB. FFmpeg
 // may skip damaged Matroska clusters and still return a successful exit code.
 type diagnostic struct {
-	buf        bytes.Buffer
-	tail       string
-	incomplete bool
+	buf         bytes.Buffer
+	tail        string
+	incomplete  bool
+	outputError bool
 }
 
 func (d *diagnostic) Write(p []byte) (int, error) {
@@ -34,6 +35,12 @@ func (d *diagnostic) Write(p []byte) (int, error) {
 	}
 	if !d.incomplete {
 		text := d.tail + strings.ToLower(string(p))
+		for _, hint := range []string{"no space left on device", "disk full", "disk quota exceeded", "error writing trailer", "error writing header", "error opening output file", "error writing file", "input/output error", "permission denied", "read-only file system"} {
+			if strings.Contains(text, hint) {
+				d.outputError = true
+				break
+			}
+		}
 		d.incomplete = strings.Contains(text, "invalid as first byte of an ebml number") ||
 			strings.Contains(text, "ebml header parsing failed") || strings.Contains(text, "file ended prematurely")
 		const overlap = len("invalid as first byte of an ebml number") - 1
@@ -49,6 +56,9 @@ func runMedia(ctx context.Context, tool, demux, message string, out io.Writer, a
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if diag.outputError && err != nil {
+		return ErrOutput
 	}
 	if demux == "matroska" && diag.incomplete {
 		log.Printf("%s: %q", tool, diag.buf.String())
@@ -109,6 +119,35 @@ func (info mediaInfo) primary(kind string) *mediaStream {
 		}
 	}
 	return best
+}
+
+type FileDetails struct {
+	Codec       string `json:"codec"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	AudioTracks int    `json:"audioTracks"`
+}
+
+func StoredDetails(ctx context.Context, dir string) (FileDetails, error) {
+	file, demux := filepath.Join(dir, "video.mp4"), "mov"
+	if _, err := os.Stat(file); os.IsNotExist(err) {
+		file, demux = filepath.Join(dir, "video.webm"), "matroska"
+	}
+	info, err := probe(ctx, file, demux, false)
+	if err != nil {
+		return FileDetails{}, err
+	}
+	video := info.primary("video")
+	if video == nil {
+		return FileDetails{}, httpx.InputError("未找到视频轨道。")
+	}
+	details := FileDetails{Codec: video.Codec, Width: video.Width, Height: video.Height}
+	for _, stream := range info.Streams {
+		if stream.Kind == "audio" {
+			details.AudioTracks++
+		}
+	}
+	return details, nil
 }
 
 // Limit simultaneous movie conversions while allowing other users to upload or watch.
@@ -185,7 +224,7 @@ func encoderWorks(ctx context.Context, encoder videoEncoder) bool {
 	return err == nil && info.primary("video") != nil
 }
 
-func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) error {
+func PrepareVideoWithProgress(ctx context.Context, dir, filename string, keepHEVC bool, report func(Progress)) error {
 	demux := formats.Video(filename)
 	select {
 	case conversionSlots <- struct{}{}:
@@ -193,6 +232,7 @@ func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) erro
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	report(Progress{Stage: "probing"})
 	source := filepath.Join(dir, "source")
 	info, err := probe(ctx, source, demux, false)
 	if err != nil {
@@ -218,9 +258,22 @@ func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) erro
 	tail = append(tail, fragmentOptions...)
 	tail = append(tail, dest)
 
+	state := Progress{Duration: mediaDuration(info.Format.Duration), Codec: video.Codec}
 	mux := func(videoArgs ...string) error {
+		state.Attempt++
+		state.Encoder = videoArgs[1]
+		state.Stage = "transcoding"
+		if state.Encoder == "copy" {
+			state.Stage = "remuxing"
+		}
+		report(state)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Only imports have stdout available. Live encoders use that pipe for media.
+		writer := &progressWriter{info: state, report: report}
 		args := append(append(append([]string{}, head...), videoArgs...), tail...)
-		return runMedia(ctx, "ffmpeg", demux, "无法将影片封装为可播放的 MP4，请确认文件完整且未加密。", nil, args...)
+		return runMedia(ctx, "ffmpeg", demux, "无法将影片封装为可播放的 MP4，请确认文件完整且未加密。", writer, append([]string{"-progress", "pipe:1", "-nostats", "-stats_period", "1"}, args...)...)
 	}
 	convert := func(encoder videoEncoder) error {
 		args := append([]string{"-c:v", encoder.name}, encoder.quality...)
@@ -234,7 +287,7 @@ func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) erro
 	default:
 		encoder := encoderForVideo(ctx, video.Codec)
 		err = convert(encoder)
-		if err != nil && encoder.name != libx264.name {
+		if err != nil && encoder.name != libx264.name && ctx.Err() == nil && !errors.Is(err, ErrOutput) {
 			log.Printf("falling back to %s: %v", libx264.name, err)
 			err = convert(libx264)
 		}
@@ -242,6 +295,8 @@ func PrepareVideo(ctx context.Context, dir, filename string, keepHEVC bool) erro
 	if err != nil {
 		return err
 	}
+	state.Stage = "verifying"
+	report(state)
 	output, err := probe(ctx, dest, "mov", false)
 	if err != nil {
 		return err

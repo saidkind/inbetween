@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -10,9 +11,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"inbetween/internal/auth"
 	"inbetween/internal/httpx"
 	"inbetween/internal/media"
 )
@@ -24,6 +27,7 @@ func (l library) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	l.decorate(movies, r)
 	httpx.JSON(w, http.StatusOK, movies)
 }
 
@@ -45,6 +49,27 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.Failure(w, httpx.InputError("请使用表单上传电影，可附带一份字幕。"))
 		return
 	}
+	size, _ := strconv.ParseInt(r.URL.Query().Get("bytes"), 10, 64)
+	if size < 0 || size > limit {
+		httpx.Error(w, 413, uploadLimitNote(limit))
+		return
+	}
+	deferred := r.URL.Query().Get("defer") == "1"
+	estimate := size
+	if !deferred {
+		estimate += size
+	}
+	booking, err := l.storage.claim(estimate)
+	if err != nil {
+		httpx.Failure(w, err)
+		return
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			booking.release()
+		}
+	}()
 	stage, err := os.MkdirTemp(l.dir, ".upload-")
 	if err != nil {
 		httpx.Failure(w, err)
@@ -52,6 +77,17 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.RemoveAll(stage)
 	m := movie{KeepHEVC: hevcMode != "h264"}
+	if s := l.storage; s != nil {
+		m.Owner = auth.CurrentUser(r).ID
+		s.mu.Lock()
+		s.uploads[stage] = true
+		s.mu.Unlock()
+		defer func() { s.mu.Lock(); delete(s.uploads, stage); s.mu.Unlock() }()
+		if err := os.WriteFile(filepath.Join(stage, ".uploading"), []byte(uploadMarker), 0600); err != nil {
+			httpx.Failure(w, err)
+			return
+		}
+	}
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -70,7 +106,11 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case part.FormName() == "video" && m.VideoName == "" && name != ".":
 			m.VideoName = name
-			err = media.SaveMovie(filepath.Join(stage, "source"), name, part, limit)
+			upload := &uploadReader{Reader: part, booking: booking, expected: size, deferred: deferred}
+			digest := sha256.New()
+			err = media.SaveMovie(filepath.Join(stage, "source"), name, io.TeeReader(upload, digest), limit)
+			m.SourceSize = upload.read
+			m.Digest = hex.EncodeToString(digest.Sum(nil))
 		case part.FormName() == "subtitle" && name != ".":
 			folder := filepath.Join(stage, ".incoming-subtitle")
 			if err = os.Mkdir(folder, 0700); err == nil {
@@ -105,6 +145,16 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	m.ID, m.CreatedAt = hex.EncodeToString(id[:]), time.Now().UTC()
 	m.Status = movieProcessing
+	if deferred {
+		m.Stage = "waiting_space"
+		m.Error = "已保留上传文件，释放空间后可重新检查并处理。"
+	}
+	if l.storage != nil {
+		if err = os.Remove(filepath.Join(stage, ".uploading")); err != nil {
+			httpx.Failure(w, err)
+			return
+		}
+	}
 	dir := filepath.Join(l.dir, m.ID)
 	err = writeMovie(stage, m)
 	if err == nil {
@@ -116,53 +166,22 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer must not wait for the conversion: a long film takes minutes, and
 	// the library already lists it as processing.
-	l.convert(dir, m)
+	if l.storage != nil {
+		l.storage.invalidate()
+	}
+	if deferred {
+		l.waiting(m)
+	} else {
+		transferred = true
+		l.convert(dir, m, booking)
+	}
+	entries := []movie{m}
+	l.decorate(entries, r)
+	m = entries[0]
+	if movies, listErr := l.movies(); listErr == nil {
+		m.Duplicate = duplicates(movies)[m.ID]
+	}
 	httpx.JSON(w, http.StatusCreated, m)
-}
-
-// convert turns the uploaded file into a playable MP4 in the background and
-// publishes the result. The request that started it has already finished.
-func (l library) convert(dir string, uploaded movie) {
-	go func() {
-		err := media.PrepareVideo(context.Background(), dir, uploaded.VideoName, uploaded.KeepHEVC)
-		movieUpdateMu.Lock()
-		defer movieUpdateMu.Unlock()
-		if err != nil {
-			log.Printf("conversion of %s failed: %v", filepath.Base(dir), err)
-			failConversion(dir, err)
-			return
-		}
-		m, err := readMovie(dir)
-		if err != nil {
-			log.Printf("conversion of %s: %v", filepath.Base(dir), err)
-			return
-		}
-		m.Status, m.Error, m.Stream, m.StreamError = movieReady, "", streamIndexed, ""
-		if err := writeMovie(dir, m); err != nil {
-			log.Printf("publishing %s: %v", filepath.Base(dir), err)
-			return
-		}
-		if err := os.Remove(filepath.Join(dir, "source")); err != nil {
-			log.Printf("removing prepared source for %s: %v", filepath.Base(dir), err)
-		}
-	}()
-}
-
-// Keep the entry so the uploader sees what went wrong, but drop the files: once
-// rejected the source cannot be played and would only waste space.
-func failConversion(dir string, err error) {
-	m, readErr := readMovie(dir)
-	if readErr != nil {
-		os.RemoveAll(dir)
-		return
-	}
-	m.Status, m.Error = movieFailed, err.Error()
-	if writeMovie(dir, m) != nil {
-		os.RemoveAll(dir)
-		return
-	}
-	os.Remove(filepath.Join(dir, "source"))
-	os.Remove(filepath.Join(dir, "video.mp4"))
 }
 
 // A conversion that was running when the server stopped leaves its source
@@ -182,7 +201,7 @@ func (l library) resumeConversions() {
 			continue
 		}
 		if m.playable() {
-			migrateMovie(dir, m)
+			l.migrate(dir, m)
 		}
 		if m.Status == movieReady {
 			// A restart can fall between publishing the movie and removing its upload.
@@ -193,12 +212,25 @@ func (l library) resumeConversions() {
 		if m.Status != movieProcessing {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(dir, "source")); err != nil {
+		st, err := os.Stat(filepath.Join(dir, "source"))
+		if err != nil {
+			if !os.IsNotExist(err) {
+				m.Stage, m.Error = "retry", "暂时无法读取源文件，请检查存储后重试。"
+				l.waiting(m)
+				continue
+			}
 			m.Status, m.Error = movieFailed, "影片处理被中断，请重新上传这部影片。"
 			writeMovie(dir, m)
 			continue
 		}
-		l.convert(dir, m)
+		m.SourceSize = st.Size()
+		if m.Stage == "waiting_space" || m.Stage == "retry" {
+			l.waiting(m)
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, "video.mp4"))
+		m.Attempt++
+		l.convert(dir, m, nil)
 	}
 }
 
