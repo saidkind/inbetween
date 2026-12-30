@@ -8,6 +8,7 @@ export const qualityDefaults = () => ({
   issue: '', recovery: '', offerTranscode: false, stopped: false, slow: false, holding: false, hardware: false, speed: null, remember: false,
 })
 export function qualityName(q) {
+  if (q.id === 'compatible') return '兼容 H.264'
   return q.id === 'original' ? '原画' : q.bitrate / 1e6 + ' Mbps'
 }
 
@@ -53,6 +54,9 @@ export function attachQualityPlayer(video, base, state, hooks) {
   if (saved) state.limit = saved.limit
   const lifetime = new AbortController()
   let active, candidate, loading, controlled = false, long = hooks.long()
+  let nativeFailed = false
+  const canPlayFile = () => !hooks.onDemand || (!long && !nativeFailed && hooks.directType && video.canPlayType?.(hooks.directType))
+  const initial = saved || { id: original.id, limit: 0 }
   let epoch = 0, revision = 0, selected, retry, connection, interrupted = false
   let release = Promise.resolve()
   let frameId, lastFrame = 0, awaitingFrame = false
@@ -154,8 +158,19 @@ export function attachQualityPlayer(video, base, state, hooks) {
       hooks.onBufferChange({ buffered: [], queued: [] })
     }
   }
+  function compatibility() {
+    if (!hooks.onDemand || disposed() || selected || state.current.id !== 'original') return false
+    nativeFailed = true
+    hooks.freeze(lastFrame)
+    video.pause()
+    state.changing = true
+    if (connection) change('compatible', state.limit, hooks.position())
+    else state.pending = { id: 'compatible', limit: state.limit }
+    return true
+  }
   function runningError(error) {
     if (disposed() || !controlled || state.stopped) return
+    if ((error.videoFailure === 'encoder' || video.error?.code === 3 || video.error?.code === 4) && compatibility()) return
     hooks.freeze(lastFrame)
     hooks.onReload()
     drop(active)
@@ -164,6 +179,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
   }
   function setStreaming(value) {
     long = value
+    if (hooks.onDemand && !controlled && active && value) return change(original.id, 0, hooks.position())
     active?.setStreaming(value)
     candidate?.setStreaming(value)
     if (controlled) hooks.onStreamStatus(long ? 'active' : 'off')
@@ -197,7 +213,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
       video.pause()
       hooks.onReload()
     }
-    if (id === original.id && !limit) {
+    if (id === original.id && !limit && canPlayFile()) {
       if (controlled || state.changing || state.stopped || !active) {
         ordinary()
       }
@@ -224,8 +240,12 @@ export function attachQualityPlayer(video, base, state, hooks) {
       await release
       const info = await load()
       if (stale()) return
-      const option = info?.options.find(q => q.id === id)
       if (!info) throw new Error(state.issue || '无法读取画质设置。')
+      if (info.locked && limit) throw new Error('服务器已关闭限速。请选择「不限速」后继续播放。')
+      const option = info.options.find(q => q.id === id)
+      if (!option && info.onDemand && id === original.id && info.options.some(q => q.id === 'compatible')) {
+        return change('compatible', limit, seekTo)
+      }
       if (!option || !globalThis.MediaSource?.isTypeSupported) throw new Error('该档位暂不可用，请重新选择画质。')
       const position = () => Math.min(info.duration, hooks.position())
       const params = { audioId, room: hooks.room, connection, version: info.version, profile: id, limit, position: seekTo ?? position(),
@@ -280,6 +300,13 @@ export function attachQualityPlayer(video, base, state, hooks) {
       record('mounted', { at, elapsedMs: Math.round(performance.now() - started) })
     } catch (e) {
       if (stale()) return
+      // A positive codec support result is only a hint. The decoder may
+      // reject a particular profile or the file may lack a usable seek point.
+      if (hooks.onDemand && id === original.id && state.info?.options.some(q => q.id === 'compatible') &&
+          (e.incompatible || e.videoFailure === 'encoder' || (state.changing && !active && !e.status))) {
+        nativeFailed = true
+        return change('compatible', limit, seekTo)
+      }
       // Recover only to the last verified controlled source. Moving up to
       // original quality or removing a cap always requires an explicit choice.
       const restore = !recovering && state.changing && controlled && state.current.id !== original.id &&
@@ -313,14 +340,15 @@ export function attachQualityPlayer(video, base, state, hooks) {
       change(nextSource.id, nextSource.limit, hooks.position())
       return
     }
+    if (!reconnect && nativeFailed) return change('compatible', state.limit, hooks.position())
     if (reconnect && (controlled || selected || interrupted)) {
       const nextRequest = selected || (state.stopped && retry) || { id: state.current.id, limit: state.limit }
       change(nextRequest.id, nextRequest.limit, hooks.position())
     }
-    else if (!active && saved) change(saved.id, saved.limit)
+    else if (!active && (saved || hooks.onDemand)) change(initial.id, initial.limit)
   }
-  if (!saved || (saved.id === original.id && !saved.limit)) ordinary()
-  else state.pending = saved
+  if (initial.id === original.id && !initial.limit && canPlayFile()) ordinary()
+  else state.pending = initial
   // Browsers can keep an established SSE connection open through a short
   // outage. In that case there will be no new connection id to resume on.
   globalThis.addEventListener?.('online', () => {
@@ -328,7 +356,7 @@ export function attachQualityPlayer(video, base, state, hooks) {
   }, { signal: lifetime.signal })
   connect(hooks.connection())
   return {
-    load, change, connect, setStreaming, diagnostics,
+    load, change, connect, setStreaming, diagnostics, compatibility,
     async updateStatus() {
       const session = active
       await session?.updateStatus?.()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"inbetween/internal/httpx"
+	"inbetween/internal/media"
 )
 
 type roomInfo struct {
@@ -93,6 +95,32 @@ func (s *screenings) libraryMovie(id string) (movie, error) {
 	return m, nil
 }
 
+// Before publishing a room, discover tracks that weren't present in the
+// container header. Probe outside the catalog lock, then re-read the movie
+// so simultaneous subtitle uploads and deletions are respected.
+func (s *screenings) resolveTracks(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	m, err := s.libraryMovie(id)
+	if err != nil || m.Stream != streamOriginal || m.SourceDetails != nil {
+		return err
+	}
+	dir := filepath.Join(s.dir, id)
+	meta, err := media.ResolveOriginal(ctx, filepath.Join(dir, originalFile), m.VideoName)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err = s.libraryMovie(id)
+	if err != nil || m.SourceDetails != nil {
+		return err
+	}
+	m.AudioTracks, m.SourceDetails = meta.Tracks, &meta.Details
+	return writeMovie(dir, m)
+}
+
 func (s *screenings) createRoom(w http.ResponseWriter, r *http.Request) {
 	var form struct {
 		Name    string `json:"name"`
@@ -108,6 +136,10 @@ func (s *screenings) createRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
+		httpx.Failure(w, err)
+		return
+	}
+	if err := s.resolveTracks(r.Context(), form.MovieID); err != nil {
 		httpx.Failure(w, err)
 		return
 	}
@@ -145,6 +177,10 @@ func (s *screenings) selectMovie(w http.ResponseWriter, r *http.Request) {
 		Previous string `json:"previousMovieId"`
 	}
 	if !httpx.ReadJSON(w, r, &form, "请检查房间信息。") {
+		return
+	}
+	if err := s.resolveTracks(r.Context(), form.MovieID); err != nil {
+		httpx.Failure(w, err)
 		return
 	}
 	s.mu.Lock()

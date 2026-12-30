@@ -82,6 +82,7 @@ type mediaStream struct {
 	Index     int
 	Codec     string `json:"codec_name"`
 	Kind      string `json:"codec_type"`
+	SAR       string `json:"sample_aspect_ratio"`
 	Pixels    string `json:"pix_fmt"`
 	Duration  string
 	StartTime string `json:"start_time"`
@@ -104,16 +105,22 @@ type mediaStream struct {
 
 type mediaInfo struct {
 	Streams []mediaStream
-	Format  struct{ Duration string }
+	Format  struct {
+		Duration  string
+		StartTime string `json:"start_time"`
+	}
 }
 
 func probe(ctx context.Context, path, demux string, countFrames bool) (mediaInfo, error) {
-	var info mediaInfo
-	args := []string{"-v", "error", "-protocol_whitelist", "file", "-f", demux}
 	if countFrames {
-		args = append(args, "-count_frames")
+		return probeStreams(ctx, path, demux, "-count_frames")
 	}
-	args = append(args, "-show_entries", "stream=index,codec_type,codec_name,pix_fmt,color_range,color_transfer,duration,start_time,profile,channels,width,height,nb_read_frames:stream_tags=language,title,handler_name,duration:stream_disposition=default,attached_pic:format=duration", "-of", "json", path)
+	return probeStreams(ctx, path, demux)
+}
+func probeStreams(ctx context.Context, path, demux string, options ...string) (mediaInfo, error) {
+	var info mediaInfo
+	args := append([]string{"-v", "error", "-protocol_whitelist", "file", "-f", demux}, options...)
+	args = append(args, "-show_entries", "stream=index,codec_type,codec_name,pix_fmt,sample_aspect_ratio,color_range,color_transfer,duration,start_time,profile,channels,width,height,nb_read_frames:stream_tags=language,title,handler_name,duration:stream_disposition=default,attached_pic:format=duration,start_time", "-of", "json", path)
 	var out bytes.Buffer
 	if err := runMedia(ctx, "ffprobe", demux, "无法识别文件内容，请检查格式和文件完整性。", &out, args...); err != nil {
 		return info, err
@@ -149,6 +156,10 @@ func StoredDetails(ctx context.Context, dir string) (FileDetails, error) {
 	if err != nil {
 		return FileDetails{}, err
 	}
+	return info.details()
+}
+
+func (info mediaInfo) details() (FileDetails, error) {
 	video := info.primary("video")
 	if video == nil {
 		return FileDetails{}, httpx.InputError("未找到视频轨道。")

@@ -91,6 +91,58 @@ test('remembered unavailable quality blocks all media downloads until an explici
   assert.deepEqual(requests, [base + '/qualities'])
 })
 
+test('an unsupported original switches to H.264 once, keeping the room audio, position and limit', async t => {
+  const events = []
+  replaceGlobal(t, 'MediaSource', { isTypeSupported: mime => !mime.includes('av01') })
+  replaceGlobal(t, 'localStorage', { getItem: key => key.endsWith(base) ? 'original' : '{"remember":true,"limit":500000}' })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/qualities')) return Response.json({ ...info, onDemand: true, options: [{ id: 'original' }, { id: 'compatible' }] })
+    if (options.method === 'POST') {
+      const req = JSON.parse(options.body)
+      events.push([req.profile, req.audioId, req.position, req.limit])
+      if (req.profile === 'compatible') return Response.json({ error: 'busy' }, { status: 429 })
+      return Response.json({ id: 'video' })
+    }
+    if (options.method === 'DELETE') {
+      events.push('released')
+      return new Response(null, { status: 204 })
+    }
+    assert.match(url, /playbacks\/video\/manifest/)
+    return Response.json({ run: 'one', origin: 48, encoder: 'copy', init: { seq: 0, size: 24, codecs: 'av01.0.08M.10' },
+      segments: [{ seq: 1, start: 48, end: 54, size: 24 }] })
+  })
+  const state = qualityDefaults()
+  const player = attachQualityPlayer({ pause() {} }, base, state, {
+    username: 'test', onDemand: true, audioId: 3, long: () => false, connection: () => '', position: () => 51, onBufferChange() {},
+  })
+  t.after(player.dispose)
+  await setImmediate()
+  assert.deepEqual(events, [])
+  player.connect('first')
+  await setImmediate()
+  assert.deepEqual(events, [['original', 3, 51, 500000], 'released', ['compatible', 3, 51, 500000]])
+  assert.equal(state.stopped, true)
+  assert.equal(state.limit, 500000)
+})
+
+test('a stored limit is not silently removed when extra quality settings are disabled', async t => {
+  replaceGlobal(t, 'localStorage', { getItem: key => key.endsWith(base) ? 'original' : '{"remember":true,"limit":250000}' })
+  const urls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    urls.push(url)
+    return Response.json({ ...info, onDemand: true, locked: true })
+  })
+  const state = qualityDefaults()
+  const player = attachQualityPlayer({ pause() {} }, base, state, {
+    onDemand: true, long: () => false, connection: () => 'first', position: () => 0, onBufferChange() {},
+  })
+  t.after(player.dispose)
+  await setImmediate()
+  assert.equal(state.stopped, true)
+  assert.match(state.issue, /不限速/)
+  assert.deepEqual(urls, [base + '/qualities'])
+})
+
 test('handoff seeks before preroll, mounts the latest position once, then PATCH never seeks', async t => {
   const clock = [], appended = [], patches = [], polls = []
   let current = 51, offset
@@ -159,6 +211,89 @@ test('handoff seeks before preroll, mounts the latest position once, then PATCH 
   assert.deepEqual(appended, [0, 8, 9, 10])
   assert.equal(polls.length, 3)
   assert.match(polls[2], /from=10$/)
+})
+
+test('paused on-demand playback fills five minutes even without timeupdate, with bounded quota retries', async t => {
+  let end = 0, latest, tick, quotaFailures = 0
+  const requested = []
+  const ranges = { length: 1, start: () => 0, end: () => end }
+  const video = Object.assign(new EventTarget(), {
+    paused: true, videoWidth: 640, duration: 360, currentTime: 0, readyState: 4, buffered: ranges,
+  })
+  class Source extends EventTarget {
+    static isTypeSupported() { return true }
+    constructor() {
+      super()
+      queueMicrotask(() => this.dispatchEvent(new Event('sourceopen')))
+    }
+    addSourceBuffer() {
+      return Object.assign(new EventTarget(), {
+        buffered: ranges,
+        appendBuffer(bytes) {
+          const seq = new DataView(bytes).getUint32(20)
+          if (video.paused && seq === 21) {
+            quotaFailures++
+            throw new DOMException('buffer full', 'QuotaExceededError')
+          }
+          end = seq * 10
+          queueMicrotask(() => this.dispatchEvent(new Event('updateend')))
+        },
+      })
+    }
+  }
+  replaceGlobal(t, 'MediaSource', Source)
+  t.mock.method(URL, 'createObjectURL', () => 'blob:paused')
+  t.mock.method(URL, 'revokeObjectURL', () => {})
+  t.mock.method(globalThis, 'setInterval', (fn, ms) => { if (ms === 300) tick = fn })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method === 'POST') return Response.json({ id: 'media' })
+    if (options.method === 'DELETE') return new Response(null, { status: 204 })
+    if (url.includes('/manifest')) return Response.json({
+      run: 'original', encoder: 'copy', origin: 0, init: { seq: 0, size: 24, codecs: 'avc1' }, finished: true,
+      segments: Array.from({ length: 36 }, (_, i) => ({ seq: i + 1, size: 24, start: i * 10, end: i * 10 + 10 })),
+    })
+    const seq = url.endsWith('/init') ? 0 : Number(url.split('/').at(-1))
+    requested.push(seq)
+    return new Response(header(seq), { headers: { 'X-Playback-Run': 'original', 'X-Playback-Seq': String(seq) } })
+  })
+  const session = qualitySession(video, base, { ...info, onDemand: true, duration: 360 },
+    { ...request, position: 0, profile: 'original' }, {
+      long: () => false, position: () => video.currentTime, buffer(value) { latest = value }, failed: assert.fail,
+    })
+  t.after(session.dispose)
+  await session.prepare()
+  await session.mount(0)
+  await setImmediate()
+  assert.equal(end, 60)
+  session.setStreaming(true)
+  await setImmediate()
+  assert.equal(video.currentTime, 0)
+  assert.equal(video.paused, true)
+  assert.deepEqual(latest, { buffered: [{ start: 0, end: 200 }], queued: [{ start: 200, end: 300 }] })
+  await tick()
+  await tick()
+  assert.equal(quotaFailures, 1)
+  assert.equal(requested.at(-1), 30)
+  video.paused = false
+  video.currentTime = 1.2
+  await tick()
+  assert.equal(end, 310)
+  assert.deepEqual(latest.queued, [])
+  video.paused = true
+  video.currentTime = 25
+  video.dispatchEvent(new Event('pause'))
+  await setImmediate()
+  assert.equal(end, 330)
+  session.setStreaming(false)
+  video.currentTime = 60
+  video.dispatchEvent(new Event('seeked'))
+  await setImmediate()
+  assert.equal(end, 330)
+  session.setStreaming(true)
+  await setImmediate()
+  assert.equal(end, 360)
+  assert.equal(video.currentTime, 60)
+  assert.deepEqual(requested, Array.from({ length: 37 }, (_, i) => i))
 })
 
 test('transcode retries the missing sequence on the same run and a lost lease heartbeat does not reset playback', async t => {

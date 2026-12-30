@@ -168,6 +168,23 @@ func readCodecs(data []byte) (string, error) {
 	if bytes.Contains(data, []byte("mp4a")) {
 		audio = ",mp4a.40.2"
 	}
+	if i := bytes.Index(data, []byte("av1C")); i >= 0 && i+8 <= len(data) {
+		profile, level := data[i+5]>>5, data[i+5]&31
+		tier, depth := "M", 8
+		if data[i+6]&128 != 0 {
+			tier = "H"
+		}
+		if data[i+6]&64 != 0 {
+			depth = 10
+		}
+		if data[i+6]&32 != 0 {
+			depth = 12
+		}
+		return fmt.Sprintf("av01.%d.%02d%s.%02d%s", profile, level, tier, depth, audio), nil
+	}
+	if i := bytes.Index(data, []byte("vpcC")); i >= 0 && i+11 <= len(data) {
+		return fmt.Sprintf("vp09.%02d.%02d.%02d%s", data[i+8], data[i+9], data[i+10]>>4, audio), nil
+	}
 	if i := bytes.Index(data, []byte("avcC")); i >= 0 && i+8 < len(data) {
 		return fmt.Sprintf("avc1.%02X%02X%02X%s", data[i+5], data[i+6], data[i+7], audio), nil
 	}

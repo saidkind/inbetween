@@ -2,12 +2,12 @@ import { mediaProblem, transientRequest } from '../shared/mediaErrors.js'
 import { transferRetry } from './transferRetry.js'
 import { createPartTrace } from './diagnosis.js'
 import { apiFetch } from '../shared/session.js'
-import { bufferedRanges, bufferedAhead } from './playbackBuffer.js'
+import { bufferedRanges, bufferedAhead, longBufferSeconds } from './playbackBuffer.js'
 import { transferMeter } from './watchStatus.js'
 import { updateBuffer } from './useStreamPlayback.js'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-const queueBytes = 128 * 1024 * 1024
+const maxPartBytes = 128 * 1024 * 1024
 
 async function json(url, signal, method, data) {
   const response = await apiFetch(url, {
@@ -106,13 +106,17 @@ export function qualitySession(video, base, info, request, hooks) {
   const controller = new AbortController()
   const signal = controller.signal
   const trace = createPartTrace()
-  const controlled = request.profile !== 'original'
+  const controlled = info.onDemand || request.profile !== 'original'
   let meter = transferMeter()
   let appliedRevision = request.revision
   const queue = []
   let creating, path, run, hardware, init, codecs, index, cursor, manifest = [], finished = false, origin = 0
-  let previous, queuedBytes = 0, url, source, buffer, interval, renew, working, active, pausedFetch = false
+  let previous, queuedBytes = 0, url, source, buffer, interval, renew, working, active, suspended = false
   let long = hooks.long()
+  // At 8 Mbps five minutes is about 286 MiB. Some browsers only accept
+  // about half of that in SourceBuffer. Allocate overflow blobs as needed.
+  const queueLimit = () => (long ? 256 : 128) * 1024 * 1024
+  let quotaRetryAt = 0
   let downloadedTo = request.position
   let initBlob, firstMs, encoder, acceleration, encoderSpeed, bytes = 0, seconds = 0
   const recovery = transferRetry(signal, pump, hooks.recovery)
@@ -219,8 +223,8 @@ export function qualitySession(video, base, info, request, hooks) {
       part = { ...original, seq: cursor + 1, start, end: start + original.d }
     }
     checkNext(previous, part)
-    if (!Number.isSafeInteger(part.size) || part.size <= 0 || part.size > queueBytes) throw new Error('视频分片大小超出缓冲区限制。')
-    if (queuedBytes + part.size > queueBytes) return false
+    if (!Number.isSafeInteger(part.size) || part.size <= 0 || part.size > maxPartBytes) throw new Error('视频分片大小超出缓冲区限制。')
+    if (queuedBytes + part.size > queueLimit()) return false
     const blob = await piece(part)
     signal.throwIfAborted()
     bytes += blob.size
@@ -270,7 +274,9 @@ export function qualitySession(video, base, info, request, hooks) {
         origin += index.segments[cursor++].d
       }
     }
-    if (!codecs || !MediaSource.isTypeSupported('video/mp4; codecs="' + codecs + '"')) throw new Error('浏览器不支持该分片格式。')
+    if (!codecs || !MediaSource.isTypeSupported('video/mp4; codecs="' + codecs + '"')) {
+      throw Object.assign(new Error('浏览器不支持该分片格式。'), { incompatible: true })
+    }
     initBlob = await piece(init)
     const deadline = performance.now() + 10000
     const target = hooks.position()
@@ -283,7 +289,7 @@ export function qualitySession(video, base, info, request, hooks) {
         if (downloadedTo >= hooks.position() + 1) break
         throw Object.assign(new Error('下载速度跟不上当前进度，可先暂停本机画面再切换。'), { slow: true })
       }
-    } while (!end() && downloadedTo < hooks.position() + 8 && queuedBytes < queueBytes)
+    } while (!end() && downloadedTo < hooks.position() + (info.onDemand ? 2 : 8) && queuedBytes < queueLimit())
     if (!queue.length || downloadedTo + .1 < hooks.position() || (!end() && downloadedTo < hooks.position() + .25)) throw new Error('当前进度已变化，请重试。')
   }
 
@@ -310,31 +316,44 @@ export function qualitySession(video, base, info, request, hooks) {
     report()
   }
   async function pump() {
-    if (working || signal.aborted || video.seeking) return
+    if (!active || working || signal.aborted || video.seeking) return
     working = true
+    let trimmed = false
     try {
       while (!signal.aborted) {
         const now = video.currentTime
         const ahead = bufferedAhead(bufferedRanges(video.buffered), now, info.duration)
         if (video.seeking) break
-        if (queue.length && ahead < 75) {
+        // Keep filling the same five-minute window when the playhead is
+        // stationary. Only a handoff to another source suspends prefetch.
+        const appendLimit = long ? longBufferSeconds : 75
+        if (queue.length && ahead < appendLimit && now >= quotaRetryAt) {
           if (buffer.buffered.length && now - buffer.buffered.start(0) > 65) {
             await updateBuffer(buffer, () => buffer.remove(0, now - 45), signal)
           }
-          try { await append(); continue }
-          catch (err) {
+          try {
+            await append()
+            quotaRetryAt = 0
+            continue
+          } catch (err) {
             if (err.name !== 'QuotaExceededError') throw err
-            if (buffer.buffered.length && now > buffer.buffered.start(0) + 16) {
+            if (!trimmed && buffer.buffered.length && now > buffer.buffered.start(0) + 16) {
+              trimmed = true
               await updateBuffer(buffer, () => buffer.remove(0, now - 12), signal)
               continue
             }
+            // The browser is full. Keep downloading into the bounded queue
+            // without retrying the same rejected append on every paused tick.
+            quotaRetryAt = now + 1
+            report()
           }
         }
         if (end()) {
           if (!queue.length && source.readyState === 'open') source.endOfStream()
           break
         }
-        if (queuedBytes >= queueBytes || downloadedTo > now + (pausedFetch ? 8 : long ? 300 : 20)) break
+        const target = suspended ? 8 : long ? longBufferSeconds : info.onDemand ? 60 : 20
+        if (queuedBytes >= queueLimit() || downloadedTo >= now + target) break
         if (recovery.waiting) break
         try {
           const added = await download()
@@ -344,7 +363,7 @@ export function qualitySession(video, base, info, request, hooks) {
           if (recovery.schedule(err)) break
           throw err
         }
-        report()
+        if (now < quotaRetryAt || ahead >= appendLimit) report()
       }
     } catch (err) { fail(err) }
     finally { working = false }
@@ -377,14 +396,18 @@ export function qualitySession(video, base, info, request, hooks) {
     if (video.seeking) await until(video, 'seeked', signal)
     if (video.readyState < 2) await until(video, 'loadeddata', signal)
     signal.throwIfAborted()
+    if (info.onDemand && video.videoWidth === 0) throw new Error('浏览器无法解码该视频轨道。')
     if (video.currentTime + .001 < Math.min(at, video.duration)) throw new Error('检测到进度回退，已中止切换。')
     active = true
     video.addEventListener('error', () => fail(new Error(mediaProblem(video.error?.code))), { signal })
     video.addEventListener('seeking', () => {
+      quotaRetryAt = 0
       if (!bufferedRanges(video.buffered).some(r => r.start <= video.currentTime && video.currentTime < r.end) &&
           video.currentTime < info.duration - .05) hooks.seek(video.currentTime)
     }, { signal })
     video.addEventListener('timeupdate', report, { signal })
+    video.addEventListener('pause', pump, { signal })
+    video.addEventListener('seeked', pump, { signal })
     interval = setInterval(pump, 300)
     report()
     pump()
@@ -399,8 +422,11 @@ export function qualitySession(video, base, info, request, hooks) {
         meter = transferMeter()
       }
     },
-    setStreaming(value) { long = value },
-    suspend(value) { pausedFetch = value },
+    setStreaming(value) {
+      long = value
+      if (long) pump()
+    },
+    suspend(value) { suspended = value },
     stats: () => ({ ...(performance.now() - lastUpdate < 6000 ? live : {}), firstMs, encoder, acceleration, encoderSpeed, bytes, seconds, bitrate: seconds ? Math.round(bytes * 8 / seconds) : null }),
     speed: () => meter.speed(performance.now()) }
 }

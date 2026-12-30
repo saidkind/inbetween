@@ -198,6 +198,9 @@ func (l library) preflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peak := 2*in.Size + in.Subtitles
+	if in.HEVC == "" || in.HEVC == "original" {
+		peak = in.Size + in.Subtitles
+	}
 	var possible bool
 	if movies, err := l.movies(); err == nil {
 		for _, m := range movies {

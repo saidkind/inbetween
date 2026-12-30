@@ -230,7 +230,11 @@ func (p *qualityPool) sweep() {
 	}
 	for _, j := range p.jobs {
 		if !j.idle.IsZero() {
-			if now.Sub(j.idle) >= 10*time.Minute || j.failed || !j.done && now.Sub(j.idle) >= 15*time.Second {
+			expiry := 10 * time.Minute
+			if !j.done || p.info[j.movie].OnDemand {
+				expiry = 15 * time.Second
+			}
+			if j.failed || now.Sub(j.idle) >= expiry {
 				p.dropLocked(j)
 			}
 			continue
@@ -267,7 +271,7 @@ func (j *encodeJob) contains(pos float64) bool {
 }
 
 func (p *qualityPool) acquireLocked(movie, path string, info media.QualityInfo, q media.Quality, pos float64) (*encodeJob, error) {
-	if q.ID == "original" {
+	if q.ID == "original" && !info.OnDemand {
 		return nil, nil
 	}
 	var active int
@@ -278,7 +282,7 @@ func (p *qualityPool) acquireLocked(movie, path string, info media.QualityInfo, 
 			j.advance(pos)
 			return j, nil
 		}
-		if !j.done {
+		if !j.done && (j.transcoder.Encoder == "copy") == (info.Encoder == "copy") {
 			active++
 			if !j.idle.IsZero() {
 				idle = j
@@ -286,6 +290,9 @@ func (p *qualityPool) acquireLocked(movie, path string, info media.QualityInfo, 
 		}
 	}
 	limit := 2
+	if info.Encoder == "copy" {
+		limit = 4
+	}
 	if info.Encoder == "libx264" {
 		limit = 1
 	}
@@ -337,7 +344,7 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 	p.mu.Lock()
 	start := j.origin
 	p.mu.Unlock()
-	origin, err := media.FrameOrigin(ctx, path, start)
+	origin, err := info.Origin(ctx, path, start)
 	if err == nil {
 		p.mu.Lock()
 		j.origin = origin
@@ -429,7 +436,7 @@ func (p *qualityPool) encode(ctx context.Context, j *encodeJob, path string, inf
 		}
 		for {
 			err = media.EncodeStream(ctx, path, info, j.profile, origin, publish)
-			if err == nil || errors.Is(err, media.ErrEncoderBusy) {
+			if err == nil || info.Encoder == "copy" || errors.Is(err, media.ErrEncoderBusy) {
 				break
 			}
 			next, ok := p.fallback(ctx, j)
@@ -461,7 +468,9 @@ func (p *qualityPool) fallback(ctx context.Context, j *encodeJob) (media.Transco
 		return media.Transcoder{}, false
 	}
 	next := j.transcoder
-	if next.Acceleration != "" {
+	if next.Acceleration == "d3d11" && p.info[j.movie].OnDemand && p.info[j.movie].BitDepth == 10 {
+		next.Acceleration = "d3d11-cpu"
+	} else if next.Acceleration != "" {
 		next.Acceleration = ""
 	} else {
 		for _, other := range p.jobs {

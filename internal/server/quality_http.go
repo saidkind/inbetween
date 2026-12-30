@@ -139,14 +139,18 @@ func (s *screenings) registerQuality(mux *http.ServeMux) {
 }
 
 func (s *screenings) inspect(r *http.Request) (media.QualityInfo, string, error) {
-	if s.pool.disabled {
-		return media.QualityInfo{}, "", httpx.Problem{Status: 503, Message: "服务器已关闭画质切换与下载限速。"}
-	}
 	id := r.PathValue("id")
-	if _, err := s.libraryMovie(id); err != nil {
+	m, err := s.libraryMovie(id)
+	if err != nil {
 		return media.QualityInfo{}, "", err
 	}
+	if s.pool.disabled && m.Stream != streamOriginal {
+		return media.QualityInfo{}, "", httpx.Problem{Status: 503, Message: "服务器已关闭画质切换与下载限速。"}
+	}
 	path := filepath.Join(s.dir, id, "video.mp4")
+	if m.Stream == streamOriginal {
+		path = filepath.Join(s.dir, id, originalFile)
+	}
 	stat, err := os.Stat(path)
 	if err != nil {
 		return media.QualityInfo{}, "", httpx.InputError("这部影片目前仅支持普通播放。")
@@ -175,7 +179,24 @@ func (s *screenings) inspect(r *http.Request) (media.QualityInfo, string, error)
 		wait := make(chan struct{})
 		p.probing[id] = wait
 		p.mu.Unlock()
-		info, err := media.InspectQuality(ctx, path, version)
+		var info media.QualityInfo
+		if m.Stream == streamOriginal {
+			info, err = media.InspectOriginal(ctx, path, m.VideoName, version)
+			if err == nil && info.AudioCount != len(m.AudioTracks) {
+				err = httpx.InputError("原片音轨发生变化，请重新导入影片。")
+			}
+			if p.disabled && err == nil {
+				info.Locked = true
+				for i, q := range info.Options {
+					if q.ID == "compatible" {
+						info.Options = info.Options[:i+1]
+						break
+					}
+				}
+			}
+		} else {
+			info, err = media.InspectQuality(ctx, path, version)
+		}
 		p.mu.Lock()
 		if err == nil {
 			p.info[id] = info
@@ -229,6 +250,10 @@ func (s *screenings) createPlayback(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, "片源或播放位置已变化，请重新选择。")
 		return
 	}
+	if info.Locked && req.Limit != 0 {
+		httpx.Error(w, 422, "服务器已关闭下载限速。")
+		return
+	}
 	var q media.Quality
 	for _, option := range info.Options {
 		if option.ID == req.Profile {
@@ -237,6 +262,10 @@ func (s *screenings) createPlayback(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.ID == "" {
 		httpx.Error(w, 422, "此影片不支持所选档位。")
+		return
+	}
+	if err := info.SelectEncoder(r.Context(), q.ID); err != nil {
+		httpx.Failure(w, err)
 		return
 	}
 	rm.mu.Lock()
@@ -347,6 +376,11 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	case "PATCH":
+		if p.disabled && change.Limit != nil && *change.Limit != 0 {
+			p.mu.Unlock()
+			httpx.Error(w, 422, "服务器已关闭下载限速。")
+			return
+		}
 		if change.Limit != nil && (!validLimit(*change.Limit) || change.Revision == 0 || !sess.budget.set(*change.Limit, change.Revision)) {
 			p.mu.Unlock()
 			httpx.Error(w, 409, "限速设置已更新。")
@@ -406,7 +440,7 @@ func (s *screenings) servePlayback(w http.ResponseWriter, r *http.Request) {
 			"run": j.id, "origin": j.origin, "init": init, "segments": parts, "finished": done,
 			"encoder": j.transcoder.Encoder, "acceleration": j.transcoder.Acceleration,
 			"recentSpeed": j.recentSpeed(), "produced": j.produced, "held": j.held, "reused": sess.reused,
-			"hardware": j.transcoder.Encoder != "libx264", "firstMs": j.first.Milliseconds(), "speed": j.speed,
+			"hardware": j.transcoder.Encoder != "copy" && j.transcoder.Encoder != "libx264", "firstMs": j.first.Milliseconds(), "speed": j.speed,
 		}
 		p.mu.Unlock()
 		httpx.JSON(w, 200, response)

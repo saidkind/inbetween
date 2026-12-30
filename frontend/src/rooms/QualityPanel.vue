@@ -3,6 +3,7 @@ import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { Check, X, SlidersHorizontal } from 'lucide-vue-next'
 import { speedLabel } from './watchStatus.js'
 import { clock } from './playbackClock.js'
+import { qualityName } from './movieQuality.js'
 
 const props = defineProps({
   state: Object, controls: Object, position: Number, ahead: Number, route: String, supported: Boolean, streaming: Boolean,
@@ -17,7 +18,7 @@ const rates = [0, 250000, 500000, 1000000, 2000000, 4000000]
 const source = computed(() => {
   const info = props.state.info
   if (!info?.sourceCodec || !info.bitDepth) return ''
-  const codec = { hevc: 'H.265', h264: 'H.264' }[info.sourceCodec]
+  const codec = { hevc: 'H.265', h264: 'H.264', av1: 'AV1', vp9: 'VP9' }[info.sourceCodec]
   if (!codec) return ''
   return [codec, info.bitDepth + ' 位', info.hdr ? 'HDR ' + info.hdr : 'SDR'].join(' · ')
 })
@@ -67,14 +68,14 @@ onMounted(() => {
       <p v-if="state.loading" role="status">正在检测片源和转码速度，首次检测需要一点时间…</p>
       <div v-else-if="source" class="quality-meta">
         <span>原画 {{ source }}</span>
-        <span v-if="state.info.options.length > 1">转码 H.264 · SDR</span>
+        <span v-if="state.info.options.some(q => q.id !== 'original')">转码 H.264 · SDR</span>
       </div>
       <div class="quality-list" aria-label="播放画质" role="group">
         <button v-for="q in state.info?.options" :key="q.id" type="button" :data-quality="q.id"
           :aria-pressed="chosen === q.id" :disabled="q.id !== 'original' && unavailable"
           @click="apply(q.id, limit)">
           <Check :size="15" :style="{visibility: chosen === q.id ? 'visible' : 'hidden'}"/>
-          <b>{{ q.id === 'original' ? '原画' : q.bitrate / 1e6 + ' Mbps' }}</b>
+          <b>{{ qualityName(q) }}</b>
           <span>{{ q.width }} × {{ q.height }}</span>
           <small>{{ q.id === 'original' ? (q.bitrate / 1e6).toFixed(2) + ' Mbps' : (Math.round(q.bitrate * 45 / 1000000) / 100).toFixed(2) + ' GB/时' }}</small>
         </button>
@@ -82,10 +83,12 @@ onMounted(() => {
       <p v-if="!supported">此浏览器不支持分片播放，无法切换码率或限速。</p>
       <p v-else-if="state.info?.reason">{{ state.info.reason }}</p>
       <p v-else-if="state.info?.note" class="caution">{{ state.info.note }}</p>
+      <p v-if="state.info?.onDemand && state.current.id === 'original' && !state.pending && !state.stopped">{{ state.stats?.encoder === 'copy' ? '原片按需封装，视频保持原编码。' : '原文件直接播放。' }}</p>
+      <p v-if="state.info?.locked" class="caution">服务器已关闭额外画质和下载限速。</p>
       <div class="quality-heading">视频下载限速 <span>包含预加载 · 通过服务器传输</span></div>
       <div role="group" aria-label="视频下载限速" class="quality-limits">
         <button v-for="rate in rates" :key="rate" type="button" :data-limit="rate"
-          :disabled="rate > 0 && unavailable" :aria-pressed="rate === limit"
+          :disabled="rate > 0 && (unavailable || state.info?.locked)" :aria-pressed="rate === limit"
           @click="apply(chosen, rate)">{{ !rate ? '不限速' : rate < 1e6 ? rate / 1000 + ' KB/s' : rate / 1e6 + ' MB/s' }}</button>
       </div>
       <p v-if="warning" class="caution">{{ option.bitrate > limit * 8 ? '限速低于影片平均码率，可能卡顿。' : '带宽余量偏小。' }}建议降低码率或提高下载上限。</p>
@@ -99,15 +102,15 @@ onMounted(() => {
         </button>
       </div>
       <div v-if="state.pending" role="status" class="quality-message">
-        {{ state.changing ? '正在对齐画面…' : state.pending.id === state.current.id ? '正在更新下载限速…' :
-          '正在准备 ' + (option?.id === 'original' ? '原画' : option ? option.bitrate / 1e6 + ' Mbps' : '新画质') + '…' }}
+        {{ state.changing ? '正在对齐画面…' : state.pending.id === state.current.id && state.pending.limit !== state.limit ? '正在更新下载限速…' :
+          '正在准备' + (option ? qualityName(option) : '播放') + '…' }}
         <button v-if="!state.changing && !state.stopped" type="button" @click="controls.cancel">取消切换</button>
       </div>
       <div v-else-if="state.issue" ref="message" role="alert" class="quality-message">
         {{ state.issue }}
         <button type="button" @click="controls.retry">重试</button>
         <button v-if="state.slow" type="button" @click="controls.holdAndRetry">仅暂停本机再切换</button>
-        <button v-if="state.stopped" type="button" @click="apply('original', 0)">返回原画{{ state.limit ? '并解除限速' : '' }}（流量可能增加）</button>
+        <button v-if="state.stopped && state.info?.options.some(q => q.id === 'original')" type="button" @click="apply('original', 0)">返回原画{{ state.limit ? '并解除限速' : '' }}（流量可能增加）</button>
       </div>
       <div v-else-if="state.current.id !== 'original'" class="quality-meta">
         <span>{{ state.hardware ? '硬件转码' : '软件转码' }} · 目标 {{ state.current.bitrate / 1e6 }} Mbps</span>

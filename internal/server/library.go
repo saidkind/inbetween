@@ -45,9 +45,11 @@ type movie struct {
 	Status   string `json:"status,omitempty"`
 	Error    string `json:"error,omitempty"`
 	// The storage layout, including legacy per-fragment stream states.
-	Stream      string    `json:"stream,omitempty"`
-	StreamError string    `json:"streamError,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	SourceDetails *media.FileDetails `json:"sourceDetails,omitempty"`
+	DirectType    string             `json:"directType,omitempty"`
+	Stream        string             `json:"stream,omitempty"`
+	StreamError   string             `json:"streamError,omitempty"`
+	CreatedAt     time.Time          `json:"createdAt"`
 }
 
 // Movies uploaded before this field existed are ready, not processing.

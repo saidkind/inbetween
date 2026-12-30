@@ -104,9 +104,14 @@ func setupStorage(t *testing.T) *storageFixture {
 
 func (f *storageFixture) uploadFile(t *testing.T, data []byte, params string, code int) movie {
 	t.Helper()
+	return f.uploadNamed(t, "film.mp4", data, params, code)
+}
+
+func (f *storageFixture) uploadNamed(t *testing.T, name string, data []byte, params string, code int) movie {
+	t.Helper()
 	var b bytes.Buffer
 	form := multipart.NewWriter(&b)
-	part, _ := form.CreateFormFile("video", "film.mp4")
+	part, _ := form.CreateFormFile("video", name)
 	part.Write(data)
 	form.Close()
 	req := httptest.NewRequest("POST", "/api/movies"+params, &b)
@@ -133,7 +138,7 @@ func TestStoragePermissionsWaitingRestartAndRetry(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	preflight := func(size int64) map[string]any {
-		w := f.call("POST", "/api/movies/preflight", map[string]any{"name": "film.mp4", "size": size}, f.user, nil)
+		w := f.call("POST", "/api/movies/preflight", map[string]any{"name": "film.mp4", "size": size, "hevc": "copy"}, f.user, nil)
 		checkResponse(t, w, 200)
 		var info map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {

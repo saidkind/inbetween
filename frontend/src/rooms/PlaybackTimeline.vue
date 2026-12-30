@@ -82,6 +82,7 @@ function rangeStyle({ start, end }) {
     </div>
     <span class="elapsed">{{ clock(duration) }}</span>
     <span class="buffer-time">已缓冲 <span>{{ clock(ahead) }}</span></span>
+    <span v-if="queued >= 1" class="queued-time preload-time">另有 {{ clock(queued) }} 已预载</span>
     <div v-if="duration && !preview" class="buffer-tip" aria-hidden="true">
       <span>已缓冲 {{ clock(ahead) }}</span>
       <span v-if="ahead > 0">至 {{ clock(position + ahead) }}</span>

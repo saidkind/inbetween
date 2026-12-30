@@ -27,6 +27,9 @@ type Quality struct {
 }
 
 type QualityInfo struct {
+	OnDemand     bool `json:"onDemand,omitempty"`
+	Locked       bool `json:"locked,omitempty"`
+	original     *originalInput
 	Version      string    `json:"version"`
 	Duration     float64   `json:"duration"`
 	Codecs       string    `json:"codecs"`
@@ -245,6 +248,11 @@ func EncodeStream(ctx context.Context, path string, info QualityInfo, q Quality,
 }
 
 func encodeRange(ctx context.Context, path string, info QualityInfo, q Quality, start, limit float64, publish func(Fragment, []byte) error) (time.Duration, error) {
+	if info.OnDemand && q.ID == "original" {
+		started := time.Now()
+		err := runFragments(ctx, originalArgs(path, info, q, start), start, info.Duration, publish, true)
+		return time.Since(started), err
+	}
 	// Imports and live movies share the service's two heavy encoding slots.
 	// A displaced idle job may still be draining its FFmpeg process.
 	select {
@@ -271,6 +279,9 @@ func encodeRange(ctx context.Context, path string, info QualityInfo, q Quality, 
 }
 
 func streamArgs(path string, info QualityInfo, q Quality, start, limit float64) []string {
+	if info.OnDemand {
+		return originalArgs(path, info, q, start)
+	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "file"}
 	input, filter, hardwareFrames := info.filters(q)
 	args = append(args, input...)
@@ -288,6 +299,9 @@ func streamArgs(path string, info QualityInfo, q Quality, start, limit float64) 
 			args = append(args, "-c:a", "copy")
 		}
 	}
+	return appendLiveVideo(args, info, q, filter, hardwareFrames, audio)
+}
+func appendLiveVideo(args []string, info QualityInfo, q Quality, filter string, hardwareFrames bool, audio int) []string {
 	args = append(args, "-vf", filter, "-fps_mode", "passthrough", "-c:v", info.Encoder)
 	if info.HDR != "" {
 		args = append(args, "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "bt709", "-color_range", "tv")
@@ -300,6 +314,9 @@ func streamArgs(path string, info QualityInfo, q Quality, start, limit float64) 
 }
 
 func encodeFragments(ctx context.Context, args []string, start, duration float64, publish func(Fragment, []byte) error) error {
+	return runFragments(ctx, args, start, duration, publish, false)
+}
+func runFragments(ctx context.Context, args []string, start, duration float64, publish func(Fragment, []byte) error, copying bool) error {
 	child, stop := context.WithCancel(ctx)
 	defer stop()
 	cmd := exec.CommandContext(child, "ffmpeg", args...)
@@ -312,7 +329,7 @@ func encodeFragments(ctx context.Context, args []string, start, duration float64
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	err = readFragments(stdout, start, duration, publish)
+	err = readMovieFragments(stdout, start, duration, publish, copying)
 	if err != nil {
 		stop()
 	}

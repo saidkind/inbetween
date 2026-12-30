@@ -111,7 +111,7 @@ func (l library) scan(force bool) (inventory, error) {
 		case f.row != nil && (name == "source" || name == ".migrating.mp4" || name == "video.mp4" && !f.ready || strings.Contains(rel, string(os.PathSeparator)+".subtitle-")):
 			inv.Processing += n
 			f.row.Processing += n
-		case f.row != nil && (name == "video.mp4" || name == "video.webm"):
+		case f.row != nil && (name == "video.mp4" || name == "video.webm" || name == originalFile):
 			inv.Video += n
 			f.row.Video += n
 		case f.row != nil && strings.HasPrefix(name, "subtitles."):
@@ -185,7 +185,14 @@ func (s *screenings) storageDetails(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	details, err := media.StoredDetails(ctx, filepath.Join(s.dir, m.ID))
+	var details media.FileDetails
+	if m.Stream == streamOriginal {
+		if m.SourceDetails != nil {
+			details = *m.SourceDetails
+		}
+	} else {
+		details, err = media.StoredDetails(ctx, filepath.Join(s.dir, m.ID))
+	}
 	if err != nil {
 		httpx.Failure(w, err)
 		return

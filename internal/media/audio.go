@@ -40,10 +40,10 @@ func (info mediaInfo) videoDuration() float64 {
 	return mediaDuration(info.Format.Duration)
 }
 
-func importAudio(info mediaInfo) ([]AudioTrack, []string) {
+func (info mediaInfo) audioStreams() []mediaStream {
 	first := info.primary("audio")
 	if first == nil {
-		return nil, nil
+		return nil
 	}
 	streams := []mediaStream{*first}
 	for _, s := range info.Streams {
@@ -51,6 +51,19 @@ func importAudio(info mediaInfo) ([]AudioTrack, []string) {
 			streams = append(streams, s)
 		}
 	}
+	return streams
+}
+
+func (s mediaStream) canCopyAAC(length float64, requireAlignment bool) bool {
+	if s.Codec != "aac" || s.Profile != "LC" || s.Channels > 2 {
+		return false
+	}
+	start, err := strconv.ParseFloat(s.StartTime, 64)
+	return !requireAlignment || err == nil && math.Abs(start) < .025 && length > 0 && math.Abs(s.seconds()-length) < .05
+}
+
+func importAudio(info mediaInfo) ([]AudioTrack, []string) {
+	streams := info.audioStreams()
 	length := info.videoDuration()
 	var tracks []AudioTrack
 	var args []string
@@ -80,9 +93,7 @@ func importAudio(info mediaInfo) ([]AudioTrack, []string) {
 			args = append(args, "-metadata:s"+spec, "handler_name="+title)
 		}
 		// Keep compatible AAC packets when the track already spans the video.
-		start, err := strconv.ParseFloat(s.StartTime, 64)
-		aligned := err == nil && math.Abs(start) < .025 && length > 0 && math.Abs(s.seconds()-length) < .05
-		if s.Codec == "aac" && s.Profile == "LC" && s.Channels <= 2 && (len(streams) == 1 || aligned) {
+		if s.canCopyAAC(length, len(streams) > 1) {
 			args = append(args, "-c"+spec, "copy")
 			continue
 		}

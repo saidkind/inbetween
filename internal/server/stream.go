@@ -11,12 +11,16 @@ import (
 	"inbetween/internal/media"
 )
 
-const streamIndexed = "indexed"
+const (
+	streamIndexed  = "indexed"
+	streamOriginal = "original"
+	originalFile   = "original"
+)
 
 // Upgrade old movies serially, before serving them. Only discard the old
 // generated fragments after the verified single file is in place.
 func migrateMovie(dir string, m movie) {
-	if m.Stream == streamIndexed {
+	if m.Stream == streamIndexed || m.Stream == streamOriginal {
 		return
 	}
 	// Legacy WebM movies continue to use native playback.
@@ -59,6 +63,10 @@ func (l library) streamInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if !m.playable() {
 		httpx.Error(w, http.StatusConflict, "影片还没有准备好。")
+		return
+	}
+	if m.Stream == streamOriginal {
+		httpx.Error(w, http.StatusConflict, "原文件没有预建索引，请使用按需播放。")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

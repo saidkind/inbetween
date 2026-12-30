@@ -33,8 +33,8 @@ func (l library) list(w http.ResponseWriter, r *http.Request) {
 
 func (l library) upload(w http.ResponseWriter, r *http.Request) {
 	hevcMode := r.URL.Query().Get("hevc")
-	if hevcMode != "" && hevcMode != "copy" && hevcMode != "h264" {
-		httpx.Error(w, http.StatusBadRequest, "请选择保留 H.265 或转为 H.264。")
+	if hevcMode != "" && hevcMode != "original" && hevcMode != "copy" && hevcMode != "h264" {
+		httpx.Error(w, http.StatusBadRequest, "请选择有效的入库方式。")
 		return
 	}
 	limit, err := l.settings.MaxUploadBytes()
@@ -55,8 +55,12 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deferred := r.URL.Query().Get("defer") == "1"
+	original := hevcMode == "original" || hevcMode == "" && !deferred
+	if original {
+		deferred = false
+	}
 	estimate := size
-	if !deferred {
+	if !deferred && !original {
 		estimate += size
 	}
 	booking, err := l.storage.claim(estimate)
@@ -106,7 +110,7 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case part.FormName() == "video" && m.VideoName == "" && name != ".":
 			m.VideoName = name
-			upload := &uploadReader{Reader: part, booking: booking, expected: size, deferred: deferred}
+			upload := &uploadReader{Reader: part, booking: booking, expected: size, deferred: deferred || original}
 			digest := sha256.New()
 			err = media.SaveMovie(filepath.Join(stage, "source"), name, io.TeeReader(upload, digest), limit)
 			m.SourceSize = upload.read
@@ -145,7 +149,25 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	m.ID, m.CreatedAt = hex.EncodeToString(id[:]), time.Now().UTC()
 	m.Status = movieProcessing
-	if deferred {
+	if original {
+		if size > 0 && m.SourceSize != size {
+			httpx.Error(w, 400, "上传文件大小和声明不符，请重新上传。")
+			return
+		}
+		if err := os.Rename(filepath.Join(stage, "source"), filepath.Join(stage, originalFile)); err != nil {
+			httpx.Failure(w, err)
+			return
+		}
+		meta, err := media.OriginalHeader(r.Context(), filepath.Join(stage, originalFile), m.VideoName)
+		if err != nil {
+			httpx.Failure(w, err)
+			return
+		}
+		m.Status, m.Stream, m.DirectType, m.AudioTracks = movieReady, streamOriginal, meta.DirectType, meta.Tracks
+		if meta.Details.Width > 0 && meta.Details.Height > 0 {
+			m.SourceDetails = &meta.Details
+		}
+	} else if deferred {
 		m.Stage = "waiting_space"
 		m.Error = "已保留上传文件，释放空间后可重新检查并处理。"
 	}
@@ -169,11 +191,13 @@ func (l library) upload(w http.ResponseWriter, r *http.Request) {
 	if l.storage != nil {
 		l.storage.invalidate()
 	}
-	if deferred {
-		l.waiting(m)
-	} else {
-		transferred = true
-		l.convert(dir, m, booking)
+	if !original {
+		if deferred {
+			l.waiting(m)
+		} else {
+			transferred = true
+			l.convert(dir, m, booking)
+		}
 	}
 	entries := []movie{m}
 	l.decorate(entries, r)
@@ -198,6 +222,9 @@ func (l library) resumeConversions() {
 		dir := filepath.Join(l.dir, entry.Name())
 		m, err := readMovie(dir)
 		if err != nil {
+			continue
+		}
+		if m.Stream == streamOriginal {
 			continue
 		}
 		if m.playable() {
@@ -257,6 +284,14 @@ func (l library) media(w http.ResponseWriter, r *http.Request) {
 		}
 		if l.traffic != nil {
 			w = l.traffic.wrap(w, r, false, "")
+		}
+		if m.Stream == streamOriginal {
+			if m.DirectType == "" || r.URL.Query().Has("audio") {
+				httpx.Error(w, 400, "此原片需要使用按需分片播放。")
+				return
+			}
+			file, mime = originalFile, m.DirectType
+			break
 		}
 		audio, ok := m.requestedAudio(r)
 		if !ok {

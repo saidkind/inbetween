@@ -1,9 +1,7 @@
 import { transferRetry } from './transferRetry.js'
 import { mediaProblem, requestProblem } from '../shared/mediaErrors.js'
-import { queuedRanges } from './playbackBuffer.js'
+import { longBufferSeconds, queuedRanges } from './playbackBuffer.js'
 
-// Fetch whole fragments until the start of the next one is over five minutes ahead.
-const AHEAD_SECONDS = 300
 const BEHIND_SECONDS = 60
 
 const preferenceKey = 'inbetween.stream'
@@ -124,9 +122,9 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
     if (next > 0 && time - starts[next] < 0.25 && !resident(next)) next--
     skipResident()
     for (const index of pending.keys()) {
-      if (index < next || starts[index] > time + AHEAD_SECONDS) pending.delete(index)
+      if (index < next || starts[index] > time + longBufferSeconds) pending.delete(index)
     }
-    if (transfer && (transfer.index < next || starts[transfer.index] > time + AHEAD_SECONDS)) {
+    if (transfer && (transfer.index < next || starts[transfer.index] > time + longBufferSeconds)) {
       transfer.request.abort()
     }
     clearTimeout(retryTimer)
@@ -145,7 +143,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
       while (!signal.aborted) {
         let index = next
         while (pending.has(index) || resident(index)) index++
-        if (index >= starts.length || starts[index] > video.currentTime + (suspended ? 8 : AHEAD_SECONDS)) break
+        if (index >= starts.length || starts[index] > video.currentTime + (suspended ? 8 : longBufferSeconds)) break
         const request = new AbortController()
         transfer = { index, request }
         const timing = trace?.begin({ seq: index + 1, start: starts[index], end: starts[index] + movie.segments[index].d, size: movie.segments[index].size })
@@ -162,7 +160,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
           }
           recovery.reset()
           retries = 0
-          if (index >= next && starts[index] <= video.currentTime + AHEAD_SECONDS) {
+          if (index >= next && starts[index] <= video.currentTime + longBufferSeconds) {
             pending.set(index, data)
             if (appending || quotaRetryAt) reportBuffer()
             appendPending()
@@ -266,7 +264,7 @@ export function attachStream(video, movieBase, onStatus, fetchFragment, onBuffer
         if (signal.aborted) return
         buffer = sb
         video.addEventListener('seeking', reposition, { signal })
-        video.addEventListener('timeupdate', pump, { signal })
+        for (const event of ['timeupdate', 'pause', 'seeked']) video.addEventListener(event, pump, { signal })
         reposition()
       } catch (err) { fallback('浏览器无法初始化视频缓冲区。', err) }
     }, { once: true, signal })

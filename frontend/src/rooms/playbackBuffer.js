@@ -1,3 +1,6 @@
+// Both indexed and on-demand playback fetch complete fragments up to this horizon.
+export const longBufferSeconds = 300
+
 export function bufferedRanges(ranges) {
   return Array.from({ length: ranges.length }, (_, i) => ({
     start: ranges.start(i), end: ranges.end(i),

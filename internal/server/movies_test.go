@@ -68,7 +68,7 @@ func TestDamagedClusterIsRejectedInTheBackground(t *testing.T) {
 	second, _ := form.CreateFormFile("subtitle", "another.vtt")
 	io.WriteString(second, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nAlternate")
 	form.Close()
-	r := httptest.NewRequest("POST", "/api/movies", &body)
+	r := httptest.NewRequest("POST", "/api/movies?hevc=copy", &body)
 	r.Header.Set("Content-Type", form.FormDataContentType())
 	w := httptest.NewRecorder()
 	l.upload(w, r)

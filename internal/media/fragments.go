@@ -64,7 +64,7 @@ func (t trackClock) seconds() float64 {
 
 // delay_moov preserves an initial video delay or partial AAC packet after
 // seeking. MSE implementations need not honor an empty leading edit. Move
-// that delay into tfdt, leaving a single AAC priming edit intact.
+// that delay into tfdt, leaving one edit for AAC priming or video reordering.
 func (t *trackClock) readEdit(trak []byte, movieScale uint32) error {
 	edits := box(trak, "edts", "elst")
 	if edits == nil {
@@ -80,7 +80,7 @@ func (t *trackClock) readEdit(trak []byte, movieScale uint32) error {
 			return errFragment
 		}
 	case 2:
-		if len(edits) != 32 || be.Uint32(edits[12:]) != 0xffffffff || be.Uint32(edits[24:]) != 0 || movieScale == 0 {
+		if len(edits) != 32 || be.Uint32(edits[12:]) != 0xffffffff || movieScale == 0 {
 			return errFragment
 		}
 		delay := float64(be.Uint32(edits[8:])) / float64(movieScale)
@@ -88,6 +88,22 @@ func (t *trackClock) readEdit(trak []byte, movieScale uint32) error {
 			return errFragment
 		}
 		t.delay = uint64(math.Round(delay * float64(t.scale)))
+		t.skip = uint64(be.Uint32(edits[24:]))
+		if t.skip > 0 {
+			// A copied B-frame stream can have both an empty lead-in and
+			// a decode offset. Retain the latter as the only edit. Replace
+			// the spare entry with a free box to preserve all byte offsets.
+			edts := box(trak, "edts")
+			if t.skip > t.scale/5 || len(edts) != 40 {
+				return errFragment
+			}
+			be.PutUint32(edts, 28)
+			be.PutUint32(edits[4:], 1)
+			copy(edits[8:20], edits[20:32])
+			be.PutUint32(edits[20:], 12)
+			copy(edits[24:28], "free")
+			return nil
+		}
 		for len(trak) >= 8 {
 			if string(trak[4:8]) == "edts" {
 				copy(trak[4:8], "free")
@@ -142,9 +158,10 @@ func clocks(moov []byte) ([]trackClock, error) {
 	return result, nil
 }
 
-// With B-frames disabled, decode time and presentation time must agree.
+// Encoded renditions have no B-frames. Copied streams may have composition
+// offsets, which remain untouched for the browser's decoder.
 // Compute the actual length, including variable frame durations and AAC tails.
-func (t *trackClock) advance(traf []byte, video bool, moofSize, mdatSize int) error {
+func (t *trackClock) advance(traf []byte, video bool, moofSize, mdatSize int, copying bool) error {
 	h, d, r := box(traf, "tfhd"), box(traf, "tfdt"), box(traf, "trun")
 	if len(h) < 16 || len(d) < 8 || len(r) < 12 {
 		return errFragment
@@ -198,7 +215,7 @@ func (t *trackClock) advance(traf []byte, video bool, moofSize, mdatSize int) er
 		if video && i == 0 && sampleFlags&0x10000 != 0 {
 			return errFragment
 		}
-		if dur == 0 || size == 0 || shift != 0 || uint64(dur) > t.scale/4 {
+		if dur == 0 || size == 0 || (shift != 0 && !(video && copying)) || uint64(dur) > t.scale/4 {
 			return errFragment
 		}
 		offset += int(size)
@@ -214,6 +231,9 @@ func (t *trackClock) advance(traf []byte, video bool, moofSize, mdatSize int) er
 }
 
 func readFragments(r io.Reader, origin, duration float64, send func(Fragment, []byte) error) error {
+	return readMovieFragments(r, origin, duration, send, false)
+}
+func readMovieFragments(r io.Reader, origin, duration float64, send func(Fragment, []byte) error, copying bool) error {
 	var init []byte
 	var tracks []trackClock
 	for len(tracks) == 0 {
@@ -270,11 +290,15 @@ func readFragments(r io.Reader, origin, duration float64, send func(Fragment, []
 				return errFragment
 			}
 			seen[id] = true
-			if err := tracks[id-1].advance(traf, id == 1, len(b), len(data)-8); err != nil {
+			if err := tracks[id-1].advance(traf, id == 1, len(b), len(data)-8, copying); err != nil {
 				return err
 			}
 		}
 		end := origin + tracks[0].seconds()
+		if copying {
+			// The edit compensates for leading decode time in a B-frame GOP.
+			end += float64(tracks[0].skip) / float64(tracks[0].scale)
+		}
 		if !seen[1] || end <= pos || end > duration+.35 {
 			return errFragment
 		}

@@ -78,8 +78,10 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       })
       reading.quality = quality.stopped ? '' : qualityName(quality.current)
       if (quality.changing || quality.returning || quality.stopped) {
-        reading.position = elapsed.value
-        reading.duration = duration.value
+        // The room can switch audio at a saved position before the first
+        // MediaSource has metadata. Don't report a position past duration.
+        reading.duration = duration.value || quality.info?.duration || 0
+        reading.position = Math.min(reading.duration, elapsed.value)
         reading.ahead = 0
         reading.state = playing.value ? 'buffering' : 'loading'
       }
@@ -243,6 +245,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       video?.readyState >= 3 && video.videoWidth === 0 && video.videoHeight === 0) {
       video.pause()
       quality.returning = false
+      if (activePlayback?.compatibility()) return
       quality.offerTranscode = true
       mediaError.value = '浏览器只识别了音轨，无法显示原画。'
       return
@@ -301,6 +304,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
   watch([player, movieBase], ([video, filmBase], _, onCleanup) => {
     if (!video || !filmBase) return
     activePlayback = attachQualityPlayer(video, filmBase, quality, {
+      onDemand: movie.value?.stream === 'original', directType: movie.value?.directType,
       view: observer.view, observer, username, audioId: audioId.value, room: base.split('/').at(-1),
       long: () => streamEnabled.value,
       connection: () => snapshot?.connection,
@@ -336,6 +340,7 @@ export function useRoomPlayback(base, movie, movieBase, { onMovieChange, onDelet
       onReload() { updateElapsed(); mediaError.value = ''; quality.offerTranscode = false },
       onMediaError(message, offerTranscode) {
         quality.returning = false
+        if (offerTranscode && activePlayback?.compatibility()) return
         quality.offerTranscode = offerTranscode
         mediaError.value = message
       },

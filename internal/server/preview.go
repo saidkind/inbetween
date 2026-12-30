@@ -36,9 +36,14 @@ func (l library) preview(w http.ResponseWriter, r *http.Request) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		path = filepath.Join(dir, "video.webm")
 	}
+	name := filepath.Base(path)
+	if m.Stream == streamOriginal {
+		path = filepath.Join(dir, originalFile)
+		name = m.VideoName
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	data, err := media.PreviewFrame(ctx, path, ms, r.URL.Query().Get("quick") == "1")
+	data, err := media.PreviewSource(ctx, path, name, ms, r.URL.Query().Get("quick") == "1")
 	if r.Context().Err() != nil {
 		return
 	}

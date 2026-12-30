@@ -487,7 +487,7 @@ onBeforeUnmount(() => {
           <button class="stream-retry" type="button" @click="qualityOpen = true">查看设置</button>
           <button v-if="!quality.stopped" class="stream-dismiss" aria-label="关闭画质提示" type="button" @click="quality.issue = ''"><X :size="16"/></button>
         </div>
-        <output v-else-if="(quality.pending || quality.returning) && !notice" class="player-notice">{{ quality.changing || quality.returning ? '正在对齐画面…' : '正在准备新画质…' }}</output>
+        <output v-else-if="(quality.pending || quality.returning) && !notice" class="player-notice">{{ quality.changing || quality.returning ? '正在对齐画面…' : duration ? '正在准备新画质…' : '正在准备播放…' }}</output>
         <div v-else-if="streamWarning && !showDiagnostic" class="stream-warning">
           <TriangleAlert :size="22" aria-hidden="true"/>
           <div role="alert">

@@ -106,7 +106,7 @@ function cleanup() {
 async function toggleRow(row) {
   deleting.value = ''
   expanded.value = expanded.value === row.id ? '' : row.id
-  if (!expanded.value || !row.videoBytes || details.value[row.id]) return
+  if (!expanded.value || !row.videoBytes || details.value[row.id]?.codec) return
   try {
     details.value[row.id] = await request('/api/admin/storage/movies/' + row.id)
   } catch { details.value[row.id] = { unavailable: true } }
@@ -201,6 +201,7 @@ function remove(row) {
           <strong>{{ row.name }}</strong>
           <p>{{ new Date(row.createdAt).toLocaleDateString() }} 入库 · 影片 {{ formatBytes(row.videoBytes) }}
             <template v-if="details[row.id]?.codec"> · {{ details[row.id].codec.toUpperCase() }} · {{ details[row.id].width }} × {{ details[row.id].height }} · {{ details[row.id].audioTracks }} 条音轨</template>
+            <template v-else-if="details[row.id] && !details[row.id].unavailable"> · 首次选入放映室时读取编码和音轨</template>
             <template v-else-if="row.videoBytes"> · {{ details[row.id]?.unavailable ? '暂时无法读取编码信息' : '正在读取编码信息…' }}</template>
             · {{ row.subtitles }} 份字幕 {{ formatBytes(row.subtitleBytes) }}
             <template v-if="row.processingBytes"> · 处理中 {{ formatBytes(row.processingBytes) }}</template>
